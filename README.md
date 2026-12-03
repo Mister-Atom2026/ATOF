@@ -3,12 +3,22 @@ Game About Mister Atom
 
 ## Versions
 
+- **v0.9.1-beta.7 — Beta 7:** vehicle and pedestrian collision fixes, improved traffic/police behavior, persistent weapon pickup, gun-shop upgrades, and reload audio.
 - **v0.9.1-alpha.8 — Alpha 8:** startup crash fix for the in-game radio constructor.
 - **v0.9.1-alpha.7 — Alpha 7:** parked car collisions and the starter pistol restored.
 - **v0.9.1-alpha.6 — Alpha 6:** in-game radio restored with a radio HUD widget.
 - **v0.9.0-alpha.6 — Alpha 6:** car theft/traffic preservation, readable prompts, plain radar, vehicle physics, fines/bribes, UI polish.
 - **v0.9.0-alpha.5 — Alpha 5:** menu-only music, 12-step tutorial, trunk access rules, glass UI, quest/story foundation.
 - **v0.9.0-alpha.4 — Alpha 4:** bundled Inter font, modern weapon wheel, prompt polish (tag corrected to `85c61df`).
+
+## Pre-release 0.9.1 Beta 7
+
+### Changed
+
+- **Vehicle and pedestrian simulation.** All road vehicles collide with each other and map geometry; pedestrians avoid walls and vehicles and use sidewalk/crosswalk routes. Traffic uses obstacle sensors, intersection reservations and unstick behavior.
+- **Police and wanted system.** Police pursuit respects line of sight and obstacles; witnessed collisions and gunshots affect fines/wanted level, and the wanted HUD retains the five-star indicator.
+- **Weapons and gun shop.** Added the Uzi pickup, Borzik MK2 catalog entry, one-time weapon upgrades, bounded ammo purchases, and weapon-specific reload sounds whose duration drives reload timing.
+- Existing UI styling, menus, fonts, radar and speedometer are unchanged in this build.
 
 ## Pre-release 0.9.1 Alpha 8
 

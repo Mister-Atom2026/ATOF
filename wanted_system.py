@@ -10,8 +10,12 @@ from __future__ import annotations
 
 #: Highest achievable wanted level (number of "stars").
 MAX_WANTED_LEVEL = 5
-#: Price (₭) of removing a single wanted star with a bribe.
-BRIBE_COST_PER_LEVEL = 400
+#: Price (₭) added for each wanted star when bribing.
+BRIBE_COST_PER_LEVEL = 500
+#: Smallest administrative payment accepted for a bribe.
+MIN_BRIBE_COST = 300
+#: One wanted star fades after twelve seconds out of police sight at 60 FPS.
+STAR_DECAY_FRAMES = 12 * 60
 #: Hard cap for a single outstanding fine (keeps saves sane).
 MAX_FINE = 50_000
 
@@ -41,6 +45,8 @@ class WantedState:
         self.escape_timer = max(0.0, float(escape_timer))
         self.fines = self._clamp_fine(fines)
         self.fine_reasons: list[str] = []
+        self.vehicle_switch_decay = False
+        self.speeding_cooldown = 0.0
 
     # ------------------------------------------------------------------
     # Helpers
@@ -56,7 +62,7 @@ class WantedState:
     @staticmethod
     def _timer_for_level(level: int) -> float:
         """Time (in simulated frames) needed to lose one star."""
-        return 1800.0 + level * 600.0 if level else 0.0
+        return STAR_DECAY_FRAMES if level else 0.0
 
     # ------------------------------------------------------------------
     # Crimes and fines
@@ -70,6 +76,23 @@ class WantedState:
         if reason:
             self.fine_reasons.append(str(reason))
             self.fine_reasons[:] = self.fine_reasons[-5:]
+        return added
+
+    def report_administrative_fine(
+        self, amount, reason: str = "", *, witnessed: bool = False
+    ) -> int:
+        """Record a minor violation only when police or a witness observed it."""
+        if not witnessed:
+            return 0
+        return self.add_fine(amount, reason)
+
+    def report_speeding(self, speed_kmh, *, witnessed: bool = False) -> int:
+        """Issue at most one witnessed speeding fine every ten seconds."""
+        if speed_kmh < 120.0 or not witnessed or self.speeding_cooldown > 0.0:
+            return 0
+        added = self.report_administrative_fine(200, "speeding", witnessed=True)
+        if added:
+            self.speeding_cooldown = 10.0 * 60.0
         return added
 
     @property
@@ -88,23 +111,22 @@ class WantedState:
     # Costs and payments
     # ------------------------------------------------------------------
     def bribe_cost(self) -> int:
-        """Cost (₭) of one bribe: one wanted star plus all unpaid fines."""
-        return self.BRIBE_COST_PER_LEVEL * self.level + self.fines
+        """Cost (₭) to clear the full wanted state and all unpaid fines."""
+        return max(
+            MIN_BRIBE_COST,
+            self.BRIBE_COST_PER_LEVEL * self.level + self.fines,
+        )
 
     def bribe(self, money) -> tuple[bool, int]:
         """Try to bribe the police.
 
-        On success the player loses one wanted star and all fines are cleared.
+        On success all wanted stars and fines are cleared.
         Returns ``(success, amount_spent)``; no money is spent on failure.
         """
         cost = self.bribe_cost()
-        if cost <= 0 or _as_int(money) < cost:
+        if _as_int(money) < cost:
             return False, 0
-        if self.level:
-            self.level -= 1
-            self.escape_timer = self._timer_for_level(self.level)
-        self.fines = 0
-        self.fine_reasons.clear()
+        self.clear()
         return True, cost
 
     def pay_fine(self, money) -> tuple[bool, int]:
@@ -122,10 +144,27 @@ class WantedState:
     # ------------------------------------------------------------------
     # Time / reset
     # ------------------------------------------------------------------
-    def update(self, frame_scale: float, nearby_police: bool = False) -> None:
-        if self.level == 0 or nearby_police:
+    def mark_vehicle_switch(self) -> None:
+        """Accelerate wanted decay after changing cars outside police sight."""
+        if self.level:
+            self.vehicle_switch_decay = True
+
+    def update(
+        self,
+        frame_scale: float,
+        nearby_police: bool = False,
+        *,
+        visible_police: bool | None = None,
+    ) -> None:
+        self.speeding_cooldown = max(
+            0.0, self.speeding_cooldown - max(0.0, frame_scale)
+        )
+        if visible_police is None:
+            visible_police = nearby_police
+        if self.level == 0 or visible_police:
             return
-        self.escape_timer = max(0.0, self.escape_timer - frame_scale)
+        decay_rate = 2.0 if self.vehicle_switch_decay else 1.0
+        self.escape_timer = max(0.0, self.escape_timer - frame_scale * decay_rate)
         if self.escape_timer == 0:
             self.level -= 1
             if self.level:
@@ -138,3 +177,4 @@ class WantedState:
         self.escape_timer = 0.0
         self.fines = 0
         self.fine_reasons.clear()
+        self.vehicle_switch_decay = False

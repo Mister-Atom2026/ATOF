@@ -41,8 +41,8 @@ class WantedStateMechanicsTests(unittest.TestCase):
 
     def test_bribe_cost_includes_stars_and_fines(self):
         state = wanted_system.WantedState(level=2, fines=500)
-        self.assertEqual(state.bribe_cost(), 2 * 400 + 500)
-        self.assertEqual(wanted_system.WantedState().bribe_cost(), 0)
+        self.assertEqual(state.bribe_cost(), 2 * 500 + 500)
+        self.assertEqual(wanted_system.WantedState().bribe_cost(), 300)
 
     def test_bribe_reduces_level_and_clears_fines(self):
         state = wanted_system.WantedState(level=3, fines=600)
@@ -55,18 +55,52 @@ class WantedStateMechanicsTests(unittest.TestCase):
         paid, amount = state.bribe(cost)
         self.assertTrue(paid)
         self.assertEqual(amount, cost)
-        self.assertEqual(state.level, 2)
+        self.assertEqual(state.level, 0)
         self.assertEqual(state.fines, 0)
         self.assertEqual(state.fine_reasons, [])
-        self.assertGreater(state.escape_timer, 0)
+        self.assertEqual(state.escape_timer, 0)
 
     def test_bribe_from_zero_level_only_pays_the_fine(self):
         state = wanted_system.WantedState(level=0, fines=250)
-        paid, amount = state.bribe(250)
+        paid, amount = state.bribe(300)
         self.assertTrue(paid)
-        self.assertEqual(amount, 250)
+        self.assertEqual(amount, 300)
         self.assertEqual(state.level, 0)
         self.assertEqual(state.fines, 0)
+
+    def test_bribe_cost_has_minimum_and_clears_vehicle_switch_state(self):
+        state = wanted_system.WantedState()
+        state.mark_vehicle_switch()
+        paid, amount = state.bribe(299)
+        self.assertFalse(paid)
+        paid, amount = state.bribe(300)
+        self.assertTrue(paid)
+        self.assertEqual(amount, 300)
+        self.assertFalse(state.vehicle_switch_decay)
+
+    def test_witnessed_speeding_fines_are_rate_limited(self):
+        state = wanted_system.WantedState()
+        self.assertEqual(state.report_speeding(130, witnessed=False), 0)
+        self.assertEqual(state.report_speeding(110, witnessed=True), 0)
+        self.assertEqual(state.report_speeding(130, witnessed=True), 200)
+        self.assertEqual(state.report_speeding(140, witnessed=True), 0)
+        self.assertEqual(state.fines, 200)
+        state.update(10 * 60, visible_police=True)
+        self.assertEqual(state.report_speeding(130, witnessed=True), 200)
+
+    def test_vehicle_switch_doubles_star_decay(self):
+        state = wanted_system.WantedState(level=2)
+        state.mark_vehicle_switch()
+        state.update(7.5 * 60, visible_police=False)
+        self.assertEqual(state.level, 1)
+
+    def test_wanted_star_decay_uses_twelve_seconds_without_police_visibility(self):
+        state = wanted_system.WantedState()
+        state.raise_level(1)
+        state.update(wanted_system.STAR_DECAY_FRAMES - 1, visible_police=False)
+        self.assertEqual(state.level, 1)
+        state.update(1, visible_police=False)
+        self.assertEqual(state.level, 0)
 
     def test_pay_fine_keeps_wanted_level(self):
         state = wanted_system.WantedState(level=4, fines=700)

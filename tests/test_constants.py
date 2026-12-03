@@ -36,5 +36,6 @@ class ConstantsTests(unittest.TestCase):
 
     def test_traffic_constants(self):
         c = self.constants
-        self.assertEqual(c.NPC_TRAFFIC_LIMIT, 22)
+        self.assertEqual(c.NPC_TRAFFIC_LIMIT, 26)
+        self.assertEqual(c.NPC_PEDESTRIAN_LIMIT, 14)
         self.assertGreater(c.NPC_RESPAWN_SECONDS, 0)

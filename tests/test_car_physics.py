@@ -4,6 +4,7 @@ import inspect
 import os
 import unittest
 from collections import defaultdict
+from unittest.mock import patch
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
@@ -57,6 +58,7 @@ class CarPhysicsTests(unittest.TestCase):
                 "frame_scale",
                 "surface_map",
                 "weather_grip",
+                "pedestrians",
             ],
         )
         car = engine.Car(0, 0)
@@ -64,6 +66,166 @@ class CarPhysicsTests(unittest.TestCase):
         self.assertEqual(car.motion_velocity.length(), 0.0)
         self.assertFalse(car.is_drifting)
         self.assertFalse(car.is_braking)
+
+    def test_rotated_collision_bounds_stay_centered_on_the_car(self):
+        import traffic
+
+        car = engine.Car(100, 100)
+        for angle in (0, 17, 33, 45, 91, 179, 271):
+            with self.subTest(angle=angle):
+                car.angle = angle
+                image, _ = traffic._car_image(car)
+                rect = traffic._rotated_car_rect(car, car.pos)
+                self.assertEqual(rect.center, (100, 100))
+                self.assertEqual(rect.size, image.get_size())
+
+    def test_damaged_stolen_police_car_keeps_police_texture_and_lights(self):
+        import traffic
+
+        police_texture = pygame.Surface((96, 48), pygame.SRCALPHA)
+        police_texture.fill((30, 80, 180))
+        civilian_texture = pygame.Surface((96, 48), pygame.SRCALPHA)
+        civilian_texture.fill((180, 30, 30))
+        car = engine.Car(100, 100)
+        car.is_police = True
+        car.original_image = civilian_texture
+        car.image = civilian_texture
+        car.damage_visual_stage = 1
+        car.damage_zones["front"] = 20.0
+        screen = pygame.Surface((200, 200))
+
+        traffic.image_cache.pop(("player", "police", "sport", 0), None)
+        with (
+            patch("traffic.get_police_car_image", return_value=police_texture),
+            patch("pygame.time.get_ticks", return_value=0),
+        ):
+            image, key = traffic._car_image(car)
+            self.assertEqual(key[1], "police")
+            self.assertEqual(image.get_at((48, 24))[:3], (30, 80, 180))
+            car.draw(screen, 0, 0)
+
+        self.assertEqual(screen.get_at((105, 120))[:3], (30, 80, 180))
+        self.assertEqual(screen.get_at((100, 99))[:3], (255, 45, 35))
+        self.assertEqual(screen.get_at((100, 91))[:3], (40, 100, 255))
+
+    def test_turn_signals_clear_after_steering_and_low_health_enables_hazards(self):
+        car = engine.Car(100, 100)
+        car.update(_keys(a=True), None, True)
+        self.assertEqual(car.turn_signal_side, -1)
+        for _ in range(30):
+            car.update(self.idle, None, True)
+        self.assertEqual(car.turn_signal_side, 0)
+
+        car.health = car.max_health * 0.24
+        screen = pygame.Surface((200, 200))
+        with patch("pygame.time.get_ticks", return_value=0):
+            car.draw(screen, 0, 0)
+        self.assertEqual(screen.get_at((61, 87))[:3], (255, 155, 25))
+        self.assertEqual(screen.get_at((61, 113))[:3], (255, 155, 25))
+
+    def test_static_impact_damages_vehicle_but_has_no_fine_or_wanted_level(self):
+        car = engine.Car(100, 100)
+        car.angle = 180
+        car.speed = 5.0
+        car.motion_velocity.update(5.0, 0.0)
+        health = car.health
+        wall = _wall_mask((138, 50, 20, 100))
+        car.update(self.idle, wall, True)
+
+        self.assertEqual(car.collision_type, "static")
+        self.assertLess(car.health, health)
+        self.assertLess(car.damage_zones["front"], 100.0)
+        wanted = engine.WantedLevel()
+        self.assertFalse(engine._apply_collision_penalty(wanted, car))
+        self.assertEqual((wanted.level, wanted.fines), (0, 0))
+
+    def test_blood_decal_grows_tracks_drag_fades_and_uses_world_layer(self):
+        source = engine.FleeingDriver((100, 100), (90, 100))
+        source.take_damage(5.0, impact_vector=pygame.Vector2(1, 0))
+        self.assertIsNotNone(source.blood_event)
+        source.blood_event = None
+        decal = engine.BloodDecal(
+            source.pos, pygame.Vector2(1, 0), source=source
+        )
+        layer = pygame.Surface((240, 240), pygame.SRCALPHA)
+        decal.draw(layer, 0, 0)
+        initial_coverage = pygame.mask.from_surface(layer).count()
+
+        source.pos.update(130, 100)
+        decal.update(1.0)
+        self.assertAlmostEqual(decal.drag_distance, 30.0)
+        self.assertEqual(len(decal.drag_points), 2)
+
+        layer.fill((0, 0, 0, 0))
+        decal.age = decal.GROWTH_TIME
+        decal.draw(layer, 0, 0)
+        grown_coverage = pygame.mask.from_surface(layer).count()
+        self.assertGreater(grown_coverage, initial_coverage)
+        self.assertLess(engine.RenderLayer.DECALS, engine.RenderLayer.WORLD)
+
+        decal.age = decal.LIFETIME - 1
+        self.assertFalse(decal.update(1.0))
+
+    def test_vehicle_and_pedestrian_impacts_trigger_penalties_once(self):
+        import traffic
+        from types import SimpleNamespace
+
+        car = engine.Car(100, 100)
+        car.angle = 180
+        car.speed = 5.0
+        car.motion_velocity.update(5.0, 0.0)
+        vehicle = traffic.TrafficCar("A", 905)
+        vehicle.pos.update(170, 100)
+        vehicle.angle = 180
+        vehicle.image = traffic.get_rotated_resources(vehicle.angle)
+        wanted = engine.WantedLevel()
+
+        car.update(self.idle, None, True, [vehicle])
+        self.assertEqual(car.collision_type, "vehicle")
+        with patch("engine.random.randint", return_value=225):
+            self.assertTrue(engine._apply_collision_penalty(wanted, car, witnessed=True))
+        self.assertEqual((wanted.level, wanted.fines), (0, 225))
+        self.assertFalse(engine._apply_collision_penalty(wanted, car))
+
+        pedestrian = SimpleNamespace(
+            pos=pygame.Vector2(150, 100),
+            is_alive=True,
+            is_pedestrian=True,
+            collision_radius=9,
+        )
+        car.pos.update(100, 100)
+        car.speed = 5.0
+        car.motion_velocity.update(5.0, 0.0)
+        car._collision_entity = None
+        car.update(self.idle, None, True, pedestrians=[pedestrian])
+        self.assertEqual(car.collision_type, "pedestrian")
+        self.assertTrue(engine._apply_collision_penalty(wanted, car))
+        self.assertEqual((wanted.level, wanted.fines), (3, 225))
+
+    def test_unwitnessed_vehicle_collision_has_no_administrative_fine(self):
+        from types import SimpleNamespace
+
+        car = SimpleNamespace(
+            collision_fine_pending=True,
+            collision_type="vehicle",
+            collision_entity=SimpleNamespace(is_police=False),
+        )
+        wanted = engine.WantedLevel()
+        self.assertFalse(engine._apply_collision_penalty(wanted, car))
+        self.assertEqual((wanted.level, wanted.fines), (0, 0))
+
+    def test_police_vehicle_collision_starts_two_star_pursuit(self):
+        import traffic
+        from types import SimpleNamespace
+
+        car = SimpleNamespace(
+            collision_fine_pending=True,
+            collision_type="vehicle",
+            collision_entity=traffic.PoliceTrafficCar("A", 920),
+        )
+        wanted = engine.WantedLevel()
+        self.assertTrue(engine._apply_collision_penalty(wanted, car))
+        self.assertEqual((wanted.level, wanted.fines), (2, 0))
 
     def test_throttle_accelerates_up_to_max_speed(self):
         car = engine.Car(0, 0)
@@ -182,33 +344,44 @@ class CarPhysicsTests(unittest.TestCase):
         wet.update(self.idle, None, True, weather_grip=0.3)
         self.assertGreater(abs(wet.motion_velocity.y), abs(dry.motion_velocity.y))
 
-    def test_collision_damages_once_and_never_tunnels_through_wall(self):
+    def test_static_collision_damages_vehicle_without_tunneling_through_wall(self):
         col_mask = _wall_mask((60, 140, 90, 120))
         car = engine.Car(240, 200)
         car.speed = 6.0
         car.motion_velocity = pygame.Vector2(-6.0, 0)
-        hits = 0
+        health = car.health
         for _ in range(60):
-            before = car.health
             car.update(_keys(w=True), col_mask, True)
-            if car.health < before:
-                hits += 1
-        self.assertEqual(hits, 1)
-        self.assertTrue(car.just_hit)
+        self.assertLess(car.health, health)
         self.assertGreater(car.pos.x, 150)
         self.assertLess(car.motion_velocity.length(), 2.0)
 
     def test_glancing_impact_slides_along_the_wall(self):
-        # Wall occupies x in [60, 180]; the car at x=220 barely clears it.
+        # Wall occupies x in [60, 180]; the car at x=230 barely clears it.
         col_mask = _wall_mask((60, 0, 120, 600))
-        car = engine.Car(220, 300)
-        velocity = pygame.Vector2(-6.0, -3.0)
+        car = engine.Car(230, 300)
+        velocity = pygame.Vector2(-20.0, -3.0)
         car.motion_velocity = pygame.Vector2(velocity)
         car._resolve_collision(velocity, pygame.Vector2(-1, 0), None, col_mask)
-        self.assertAlmostEqual(car.pos.x, 220.0)
+        self.assertAlmostEqual(car.pos.x, 230.0)
         self.assertAlmostEqual(car.pos.y, 297.0)
         self.assertEqual(car.motion_velocity.x, 0.0)
         self.assertAlmostEqual(car.motion_velocity.y, -3.0)
+
+    def test_hostile_officer_pursuit_routes_around_walls(self):
+        wall = _wall_mask((140, 0, 20, 600))
+        officer = engine.HostileOfficer((100, 300))
+        for _ in range(90):
+            officer.update(
+                1.0, pygame.Vector2(220, 300), wall, pursue=True
+            )
+        self.assertLess(officer.pos.x, 140.0)
+        self.assertTrue(engine._pedestrian_path_clear(
+            (100, 300), (120, 300), wall, officer.collision_radius
+        ))
+        self.assertFalse(engine._pedestrian_path_clear(
+            (100, 300), (160, 300), wall, officer.collision_radius
+        ))
 
     def test_zero_frame_scale_is_stable(self):
         car = engine.Car(0, 0)

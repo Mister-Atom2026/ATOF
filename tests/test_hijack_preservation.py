@@ -46,7 +46,10 @@ def _hijack_harness():
         "atom = state['atom']\n"
         "tutorial = state['tutorial']\n"
         "fleeing_drivers = state['fleeing_drivers']\n"
+        "ambient_pedestrians = state.get('ambient_pedestrians', [])\n"
         "hostile_officers = state['hostile_officers']\n"
+        "npc_cars = [state['npc'], *state['neighbors']]\n"
+        "col_mask = None\n"
         "wanted = state['wanted']\n"
         "honor_and_respect = state['honor_and_respect']\n"
     )
@@ -136,7 +139,13 @@ class HijackPreservationTests(unittest.TestCase):
 
     def test_hijack_still_replaces_car_and_keeps_its_properties(self):
         npc = _traffic_car(600, 700, police=True)
-        state = _hijack_state(npc)
+        witness = _traffic_car(620, 700, police=True)
+        npc.angle = 123.0
+        npc.stuck_timer = 420.0
+        npc.driver_state = "following"
+        npc.target_car = SimpleNamespace()
+        npc.state = "chasing"
+        state = _hijack_state(npc, neighbors=[witness])
 
         self.hijack(state)
 
@@ -145,10 +154,34 @@ class HijackPreservationTests(unittest.TestCase):
         self.assertEqual(tuple(new_car.pos), (600, 700))
         self.assertTrue(new_car.is_police)
         self.assertEqual(new_car.vehicle_class, "stolen-police")
+        self.assertEqual(new_car.angle, 123.0)
         self.assertTrue(state["in_car"])
         self.assertEqual(tuple(state["atom"].pos), (600, 700))
+        self.assertEqual(npc.stuck_timer, 0)
+        self.assertIsNone(npc.driver_state)
+        self.assertIsNone(npc.target_car)
+        self.assertEqual(npc.state, "patrol")
         state["wanted"].raise_level.assert_called_once()
-        self.assertEqual(state["wanted"].raise_level.call_args.args[0], 3)
+        self.assertEqual(state["wanted"].raise_level.call_args.args[0], 1)
+
+    def test_only_offscreen_stalled_traffic_is_despawned(self):
+        camera = engine.Camera2D((100, 100), (10000, 10000))
+        focus = pygame.Vector2(5000, 5000)
+        camera.follow(focus)
+        visible = _traffic_car(5030, 5000)
+        visible.stuck_timer = 300
+        offscreen = _traffic_car(7000, 5000)
+        offscreen.stuck_timer = 300
+        cars = [visible, offscreen]
+
+        removed = engine._despawn_stalled_traffic(
+            cars, camera, (100, 100), 1.25, focus
+        )
+
+        self.assertEqual(removed, 1)
+        self.assertEqual(cars, [visible])
+        self.assertTrue(visible.is_alive)
+        self.assertFalse(offscreen.is_alive)
 
     def test_only_target_npc_is_retired_neighbors_stay_intact(self):
         target = _traffic_car(600, 700)

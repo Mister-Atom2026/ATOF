@@ -47,13 +47,25 @@ _STATISTICS_RECORD_KEYS = (
 _HONOR_MIN, _HONOR_MAX = -100.0, 100.0
 _WEAPON_MAGAZINE_CAPACITIES = {
     "pistol": 7,
+    "uzi": 30,
     "shotgun": 5,
     "rifle": 50,
+    "machinegun": 100,
 }
 _WEAPON_RESERVE_CAPACITIES = {
     "pistol": 49,
+    "uzi": 180,
     "shotgun": 25,
     "rifle": 150,
+    "machinegun": 300,
+}
+_WEAPON_MODS = {
+    "extended_magazine",
+    "quick_extractor",
+    "silencer",
+    "collimator",
+    "compensator",
+    "reinforced_barrel",
 }
 _VEHICLE_CLASSES = {"sport", "stolen-sedan", "stolen-police"}
 
@@ -94,10 +106,22 @@ def _normalize_weapon_item(item):
         return {"type": "knife"}
     if wtype not in _WEAPON_MAGAZINE_CAPACITIES:
         return None
+    raw_mods = item.get("mods", [])
+    mods = list(dict.fromkeys(
+        mod for mod in raw_mods
+        if isinstance(mod, str)
+        and mod in _WEAPON_MODS
+        and (mod != "quick_extractor" or wtype == "shotgun")
+        and (mod != "extended_magazine" or wtype != "shotgun")
+    )) if isinstance(raw_mods, list) else []
+    capacity = _WEAPON_MAGAZINE_CAPACITIES[wtype]
+    if "extended_magazine" in mods:
+        capacity = round(capacity * 1.35)
     return {
         "type": wtype,
-        "ammo": _bounded_int(item.get("ammo"), _WEAPON_MAGAZINE_CAPACITIES[wtype], 0, _WEAPON_MAGAZINE_CAPACITIES[wtype]),
+        "ammo": _bounded_int(item.get("ammo"), capacity, 0, capacity),
         "reserve": _bounded_int(item.get("reserve"), 0, 0, _WEAPON_RESERVE_CAPACITIES[wtype]),
+        "mods": mods,
     }
 
 
@@ -212,8 +236,11 @@ def load_game_save():
     weapon = values.get("weapon")
     if weapon == "smg":
         weapon = "pistol"
-    if weapon not in ("none", "pistol", "shotgun", "rifle", "knife"):
+    if weapon not in ("none", *_WEAPON_MAGAZINE_CAPACITIES, "knife"):
         weapon = "pistol"
+    weapon_pickups = values.get("weapon_pickups", [])
+    if not isinstance(weapon_pickups, list):
+        weapon_pickups = []
 
     quests = values.get("quests")
     if not isinstance(quests, dict):
@@ -241,6 +268,7 @@ def load_game_save():
         "home_storage": home_storage,
         "car_storage": car_storage,
         "carrying_out": carrying_out,
+        "weapon_pickups": [item for item in weapon_pickups if item == "uzi"],
         "honor": _finite_number(values.get("honor"), minimum=_HONOR_MIN, maximum=_HONOR_MAX),
         "respect": _finite_number(values.get("respect"), minimum=_HONOR_MIN, maximum=_HONOR_MAX),
         "wanted_level": _bounded_int(values.get("wanted_level"), 0, 0, 5),

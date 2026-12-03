@@ -38,6 +38,139 @@ class EngineRuntimeTests(unittest.TestCase):
         self.assertEqual(weapons.carried_firearms[0]["reserve"], 30)
         self.assertFalse(weapons.carried_knife)
 
+    def test_weapon_catalog_includes_requested_names_and_reserve_limits(self):
+        catalog = engine.WeaponWheel
+
+        self.assertEqual(catalog.WEAPON_DISPLAY_NAMES["pistol"], "Mathew 37")
+        self.assertEqual(catalog.WEAPON_DISPLAY_NAMES["shotgun"], "Svityaz 111")
+        self.assertEqual(catalog.WEAPON_DISPLAY_NAMES["rifle"], "Goida G-10")
+        self.assertEqual(catalog.WEAPON_DISPLAY_NAMES["machinegun"], "Borzik MK2")
+        self.assertEqual(catalog.WEAPON_STATS["uzi"]["mag_size"], 30)
+        self.assertEqual(catalog.WEAPON_STATS["uzi"]["reserve_max"], 180)
+        self.assertEqual(catalog.WEAPON_STATS["machinegun"]["mag_size"], 100)
+        self.assertEqual(catalog.WEAPON_STATS["machinegun"]["reserve_max"], 300)
+
+    def test_uzi_pickup_collects_once_and_uses_home_storage_when_slots_are_full(self):
+        weapons = engine.WeaponWheel(
+            carried_firearms=[
+                {"type": "pistol", "ammo": 7, "reserve": 30},
+                {"type": "shotgun", "ammo": 5, "reserve": 10},
+            ],
+            selected="pistol",
+        )
+
+        self.assertTrue(weapons.collect_uzi())
+        self.assertEqual(weapons.home_storage[0]["type"], "uzi")
+        self.assertEqual(weapons.home_storage[0]["ammo"], 30)
+        self.assertEqual(weapons.home_storage[0]["reserve"], 60)
+        self.assertIn("uzi", weapons.weapon_pickups)
+        self.assertFalse(weapons.collect_uzi())
+
+    def test_weapon_mods_are_independent_and_apply_to_the_owned_item(self):
+        weapons = engine.WeaponWheel(
+            carried_firearms=[
+                {"type": "pistol", "ammo": 7, "reserve": 30},
+                {"type": "shotgun", "ammo": 5, "reserve": 10},
+            ],
+            selected="pistol",
+        )
+
+        self.assertTrue(weapons.install_mod("shotgun", "quick_extractor"))
+        self.assertTrue(weapons.install_mod("shotgun", "silencer"))
+        self.assertTrue(weapons.install_mod("shotgun", "reinforced_barrel"))
+        self.assertFalse(weapons.install_mod("shotgun", "extended_magazine"))
+        self.assertEqual(
+            weapons.stats_for("shotgun")["noise_radius"],
+            engine.WeaponWheel.WEAPON_STATS["shotgun"]["noise_radius"] * 0.4,
+        )
+        self.assertEqual(
+            weapons.stats_for("shotgun")["damage"],
+            engine.WeaponWheel.WEAPON_STATS["shotgun"]["damage"] * 1.2,
+        )
+        self.assertEqual(
+            weapons.stats_for("shotgun")["reload_time"],
+            engine.WeaponWheel.WEAPON_STATS["shotgun"]["reload_time"] * 0.72,
+        )
+
+    def test_collimator_reduces_randomized_weapon_spread(self):
+        weapons = engine.WeaponWheel(
+            carried_firearms=[
+                {
+                    "type": "uzi",
+                    "ammo": 30,
+                    "reserve": 60,
+                    "mods": ["collimator"],
+                }
+            ],
+            selected="uzi",
+        )
+
+        with (
+            patch("engine.time.perf_counter", return_value=10.0),
+            patch("engine.random.uniform", return_value=0.0) as spread,
+        ):
+            weapons.fire((0, 0), (100, 0))
+
+        spread.assert_called_once_with(-1.2, 1.2)
+
+    def test_reload_end_time_matches_reload_sound_duration(self):
+        weapons = engine.WeaponWheel(ammo=1, selected="pistol")
+        reload_sound = Mock()
+        reload_sound.get_length.return_value = 2.375
+
+        with patch("engine.time.perf_counter", return_value=10.0):
+            transferred = weapons.reload(
+                SimpleNamespace(weapon_sounds={"pistol_reload": reload_sound})
+            )
+
+        self.assertEqual(transferred, 6)
+        self.assertEqual(weapons.reload_end_time, 12.375)
+        reload_sound.play.assert_called_once_with()
+
+    def test_reload_audio_binding_uses_each_weapon_wav_length(self):
+        sound_files = {
+            "pistol_reload": "mathew37_reload.wav",
+            "uzi_reload": "uzi_reload.wav",
+            "shotgun_reload": "svityaz111_reload.wav",
+            "rifle_reload": "goida_g10_reload.wav",
+            "machinegun_reload": "borzik_mk2_reload.wav",
+            "shotgun_quick_reload": "svityaz111_quick_reload.wav",
+        }
+        sounds = {
+            key: pygame.mixer.Sound(str(Path(engine._ASSET_ROOT) / "sounds" / name))
+            for key, name in sound_files.items()
+        }
+        original_times = {
+            weapon: engine.WeaponWheel.WEAPON_STATS[weapon]["reload_time"]
+            for weapon in engine.WeaponWheel.FIREARM_TYPES
+        }
+        self.addCleanup(
+            lambda: [
+                engine.WeaponWheel.WEAPON_STATS[weapon].update(reload_time=duration)
+                for weapon, duration in original_times.items()
+            ]
+        )
+
+        weapons = engine.WeaponWheel.new_game()
+        weapons.bind_reload_audio(SimpleNamespace(weapon_sounds=sounds))
+
+        key_by_weapon = {
+            "pistol": "pistol_reload",
+            "uzi": "uzi_reload",
+            "shotgun": "shotgun_reload",
+            "rifle": "rifle_reload",
+            "machinegun": "machinegun_reload",
+        }
+        for weapon, sound_key in key_by_weapon.items():
+            self.assertEqual(
+                engine.WeaponWheel.WEAPON_STATS[weapon]["reload_time"],
+                sounds[sound_key].get_length(),
+            )
+        self.assertEqual(
+            weapons.quick_shotgun_reload_time,
+            sounds["shotgun_quick_reload"].get_length(),
+        )
+
     def test_camera_follow_and_coordinate_conversion(self):
         camera = engine.Camera2D((100, 80), (500, 400))
 
@@ -103,6 +236,48 @@ class EngineRuntimeTests(unittest.TestCase):
 
         self.assertEqual(len(projectiles), 1)
         sound.play.assert_called_once_with()
+
+    def test_silenced_shot_has_reduced_hearing_radius(self):
+        weapons = engine.WeaponWheel(
+            carried_firearms=[
+                {
+                    "type": "pistol",
+                    "ammo": 7,
+                    "reserve": 30,
+                    "mods": ["silencer"],
+                }
+            ],
+            selected="pistol",
+        )
+        audio = SimpleNamespace(weapon_sounds={"shot": Mock()})
+
+        weapons.fire((0, 0), (100, 0), audio)
+
+        noise = weapons.consume_shot_noise()
+        self.assertIsNotNone(noise)
+        self.assertEqual(noise[1], 700.0 * 0.4)
+
+    def test_audible_weapon_noise_alerts_nearby_witnesses(self):
+        wanted = engine.WantedLevel()
+        witness = SimpleNamespace(is_alive=True, pos=pygame.Vector2(80, 0))
+
+        engine.update_combat_system(
+            1,
+            [],
+            [],
+            [],
+            [],
+            SimpleNamespace(pos=pygame.Vector2(0, 0)),
+            SimpleNamespace(pos=pygame.Vector2(0, 0)),
+            False,
+            None,
+            wanted,
+            engine.HonorAndRespect(),
+            shot_noise=(pygame.Vector2(0, 0), 100),
+            witnesses=[witness],
+        )
+
+        self.assertEqual(wanted.level, 3)
 
     def test_police_shot_plays_gunshot_sound(self):
         sound = Mock()

@@ -47,6 +47,16 @@ _PROBE_STEP = 16.0
 _AVOID_ANGLE = 28.0
 _NODE_APPROACH_RADIUS = 140.0
 _TURN_START_DEGREES = 22.0
+SENSOR_LAYOUT = (
+    (0.0, 110.0),
+    (-22.0, 110.0),
+    (22.0, 110.0),
+    (-90.0, 45.0),
+    (90.0, 45.0),
+    (180.0, 65.0),
+    (-155.0, 65.0),
+    (155.0, 65.0),
+)
 
 
 TRAFFIC_NODES = {
@@ -254,12 +264,19 @@ def _car_image(car):
     elif hasattr(car, "target_node"):
         return get_rotated_resources(car.angle), ("traffic", int(car.angle % 360))
     else:
-        image = getattr(car, "image", None)
+        is_police = bool(getattr(car, "is_police", False))
+        image = (
+            get_police_car_image()
+            if is_police
+            else getattr(car, "original_image", None)
+        )
+        if not isinstance(image, pygame.Surface):
+            image = getattr(car, "image", None)
         if not isinstance(image, pygame.Surface):
             image = pygame.Surface((96, 48), pygame.SRCALPHA)
         angle = int(getattr(car, "angle", 0) % 360)
         vehicle_class = getattr(car, "vehicle_class", "sport")
-        key = ("player", id(image), vehicle_class, angle)
+        key = ("player", "police" if is_police else id(image), vehicle_class, angle)
         if key not in image_cache:
             # The player car's draw method rotates by +angle; use that exact
             # transform so the collision mask follows the visible texture.
@@ -317,66 +334,286 @@ def prepare_collision_mask(col_mask, source_mask=None):
 def _base_vehicle_size(car):
     if getattr(car, "is_police", False) or hasattr(car, "target_node"):
         return 96, 39
-    image = getattr(car, "image", None)
+    image = getattr(car, "original_image", None) or getattr(car, "image", None)
     return image.get_size() if isinstance(image, pygame.Surface) else (96, 48)
 
 
 def _safe_stopping_distance(first_car, second_car):
-    first_radius = math.hypot(*_base_vehicle_size(first_car)) / 2
-    second_radius = math.hypot(*_base_vehicle_size(second_car)) / 2
-    return first_radius + second_radius + 4
+    return _vehicle_extent(first_car, first_car.angle) + _vehicle_extent(
+        second_car, first_car.angle
+    )
 
 
-def can_move_to(car, position, other_cars, col_mask=None):
+def _vehicle_extent(car, heading, *, lateral=False):
+    width, height = _base_vehicle_size(car)
+    relative = math.radians(float(getattr(car, "angle", heading)) - heading)
+    along = abs(math.cos(relative)) * width / 2 + abs(math.sin(relative)) * height / 2
+    across = abs(math.sin(relative)) * width / 2 + abs(math.cos(relative)) * height / 2
+    return across if lateral else along
+
+
+def _pedestrian_overlap(car, car_mask, car_rect, pedestrian):
+    position = getattr(pedestrian, "pos", None)
+    if position is None:
+        return False
+    radius = max(1, int(getattr(pedestrian, "collision_radius", 9)))
+    center = pygame.Vector2(position)
+    samples = [(0, 0)]
+    samples.extend(
+        (round(math.cos(index * math.tau / 8) * radius),
+         round(math.sin(index * math.tau / 8) * radius))
+        for index in range(8)
+    )
+    for dx, dy in samples:
+        x = round(center.x) + dx - car_rect.left
+        y = round(center.y) + dy - car_rect.top
+        if 0 <= x < car_mask.get_size()[0] and 0 <= y < car_mask.get_size()[1]:
+            if car_mask.get_at((x, y)):
+                return True
+    return False
+
+
+def _collision_at_position(car, position, other_cars, col_mask, pedestrians=()):
+    candidate_rect = _rotated_car_rect(car, position)
+    candidate_mask = _vehicle_mask(car)
+
+    for other in other_cars or ():
+        if other is car or not getattr(other, "is_alive", True):
+            continue
+        other_pos = getattr(other, "pos", None)
+        if other_pos is None:
+            continue
+        other_rect = _rotated_car_rect(other, other_pos)
+        if not candidate_rect.colliderect(other_rect):
+            continue
+        offset = (other_rect.left - candidate_rect.left, other_rect.top - candidate_rect.top)
+        if candidate_mask.overlap(_vehicle_mask(other), offset) is not None:
+            return "vehicle", other
+
+    for pedestrian in pedestrians or ():
+        if (
+            pedestrian is not None
+            and getattr(pedestrian, "is_alive", True)
+            and _pedestrian_overlap(car, candidate_mask, candidate_rect, pedestrian)
+        ):
+            return "pedestrian", pedestrian
+
+    if col_mask is None:
+        return None, None
+    obstacle_mask = _world_obstacle_mask(col_mask)
+    mask_w, mask_h = obstacle_mask.get_size()
+    if (
+        candidate_rect.left < 0
+        or candidate_rect.top < 0
+        or candidate_rect.right > mask_w
+        or candidate_rect.bottom > mask_h
+    ):
+        return "static", None
+    overlap = candidate_mask.overlap_area(
+        obstacle_mask, (-candidate_rect.left, -candidate_rect.top)
+    )
+    collision_area_limit = max(12, round(candidate_mask.count() * 0.10))
+    return (
+        ("static", None)
+        if overlap >= collision_area_limit
+        else (None, None)
+    )
+
+
+def _static_overlap_area(car, position, col_mask):
+    if col_mask is None:
+        return 0
+    obstacle_mask = _world_obstacle_mask(col_mask)
+    rect = _rotated_car_rect(car, position)
+    mask_w, mask_h = obstacle_mask.get_size()
+    if rect.left < 0 or rect.top < 0 or rect.right > mask_w or rect.bottom > mask_h:
+        return None
+    return _vehicle_mask(car).overlap_area(
+        obstacle_mask, (-rect.left, -rect.top)
+    )
+
+
+def collision_at(car, position, other_cars, col_mask=None, pedestrians=()):
+    """Return the first collision type and entity along a proposed movement."""
+    start = pygame.Vector2(car.pos)
+    destination = pygame.Vector2(position)
+    movement = destination - start
+    steps = max(1, math.ceil(movement.length() / 6.0))
+    for step in range(1, steps + 1):
+        candidate = start + movement * (step / steps)
+        collision_type, entity = _collision_at_position(
+            car, candidate, other_cars, col_mask, pedestrians
+        )
+        if collision_type is not None:
+            return collision_type, entity
+    return None, None
+
+
+def _car_velocity(car):
+    velocity = getattr(car, "motion_velocity", None)
+    if velocity is not None:
+        return pygame.Vector2(velocity)
+    return _forward(float(getattr(car, "angle", 0))) * float(
+        getattr(car, "current_speed", getattr(car, "speed", 0.0))
+    )
+
+
+def _set_car_velocity(car, velocity):
+    forward = _forward(float(getattr(car, "angle", 0)))
+    if hasattr(car, "motion_velocity"):
+        car.motion_velocity = pygame.Vector2(velocity)
+    longitudinal = pygame.Vector2(velocity).dot(forward)
+    if hasattr(car, "current_speed"):
+        car.current_speed = longitudinal
+    car.speed = longitudinal
+
+
+def _apply_vehicle_impulse(first, second, normal, frame_scale=1.0):
+    normal = pygame.Vector2(normal)
+    if normal.length_squared() <= 1e-8:
+        normal = _forward(float(getattr(first, "angle", 0)))
+    normal.normalize_ip()
+    first_velocity = _car_velocity(first)
+    second_velocity = _car_velocity(second)
+    relative_normal_speed = (first_velocity - second_velocity).dot(normal)
+    if relative_normal_speed >= 0.0:
+        return False
+    first_mass = max(700.0, float(getattr(first, "mass", 1500.0)))
+    second_mass = max(700.0, float(getattr(second, "mass", 1500.0)))
+    impulse = -(1.0 + 0.28) * relative_normal_speed / (
+        1.0 / first_mass + 1.0 / second_mass
+    )
+    _set_car_velocity(
+        first, first_velocity + normal * (impulse / first_mass)
+    )
+    _set_car_velocity(
+        second, second_velocity - normal * (impulse / second_mass)
+    )
+    impact_speed = -relative_normal_speed
+    if impact_speed > 1.5:
+        for car in (first, second):
+            cooldown = getattr(car, "_collision_damage_cooldown", 0.0)
+            if cooldown > 0.0:
+                continue
+            car._collision_damage_cooldown = 12.0
+            other = second if car is first else first
+            if hasattr(car, "collision_fine_pending"):
+                car.collision_type = "vehicle"
+                car.collision_entity = other
+                car.collision_fine_pending = True
+                car._pending_vehicle_contact = other
+                car.just_hit = True
+            impact_vector = (
+                -normal if car is first else normal
+            ) * impact_speed
+            if hasattr(car, "_damage_vehicle"):
+                car._damage_vehicle(impact_vector, other)
+            elif hasattr(car, "register_collision"):
+                car.register_collision(
+                    impact_speed, frame_scale, apply_recoil=False
+                )
+    return True
+
+
+def resolve_vehicle_contacts(cars, col_mask=None, frame_scale=1.0):
+    """Separate overlapping vehicle silhouettes and exchange collision impulses."""
+    contacts = []
+    vehicles = [
+        car for car in cars
+        if car is not None and getattr(car, "is_alive", True)
+        and getattr(car, "pos", None) is not None
+    ]
+    for first_index, first in enumerate(vehicles):
+        first_rect = _rotated_car_rect(first, first.pos)
+        first_mask = _vehicle_mask(first)
+        for second in vehicles[first_index + 1:]:
+            second_rect = _rotated_car_rect(second, second.pos)
+            if not first_rect.colliderect(second_rect):
+                continue
+            second_mask = _vehicle_mask(second)
+            offset = (
+                second_rect.left - first_rect.left,
+                second_rect.top - first_rect.top,
+            )
+            if first_mask.overlap(second_mask, offset) is None:
+                continue
+
+            normal = pygame.Vector2(first.pos) - pygame.Vector2(second.pos)
+            if normal.length_squared() <= 1e-8:
+                normal = _car_velocity(first) - _car_velocity(second)
+            if normal.length_squared() <= 1e-8:
+                normal = _forward(float(getattr(first, "angle", 0)))
+            normal.normalize_ip()
+            overlap_depth = 2.0
+            for distance in range(2, 122, 2):
+                candidate = pygame.Vector2(first.pos) + normal * distance
+                candidate_rect = _rotated_car_rect(first, candidate)
+                if not candidate_rect.colliderect(second_rect):
+                    overlap_depth = float(distance)
+                    break
+                candidate_offset = (
+                    second_rect.left - candidate_rect.left,
+                    second_rect.top - candidate_rect.top,
+                )
+                if first_mask.overlap(second_mask, candidate_offset) is None:
+                    overlap_depth = float(distance)
+                    break
+
+            first_inverse = 1.0 / max(700.0, float(getattr(first, "mass", 1500.0)))
+            second_inverse = 1.0 / max(700.0, float(getattr(second, "mass", 1500.0)))
+            total_inverse = first_inverse + second_inverse
+            first_shift = normal * (overlap_depth * first_inverse / total_inverse)
+            second_shift = -normal * (overlap_depth * second_inverse / total_inverse)
+            others_first = [car for car in vehicles if car is not first and car is not second]
+            others_second = [car for car in vehicles if car is not first and car is not second]
+            first_target = pygame.Vector2(first.pos) + first_shift
+            second_target = pygame.Vector2(second.pos) + second_shift
+            first_clear = can_move_to(first, first_target, others_first, col_mask)
+            second_clear = can_move_to(second, second_target, others_second, col_mask)
+            if first_clear:
+                first.pos = first_target
+            if second_clear:
+                second.pos = second_target
+            if not first_clear and second_clear:
+                extra = -normal * (overlap_depth - second_shift.length())
+                candidate = pygame.Vector2(second.pos) + second_shift + extra
+                if can_move_to(second, candidate, others_second, col_mask):
+                    second.pos = candidate
+            elif first_clear and not second_clear:
+                extra = normal * (overlap_depth - first_shift.length())
+                candidate = pygame.Vector2(first.pos) + extra
+                if can_move_to(first, candidate, others_first, col_mask):
+                    first.pos = candidate
+            impacted = _apply_vehicle_impulse(first, second, normal, frame_scale)
+            contacts.append((first, second, impacted))
+    return contacts
+
+
+def can_move_to(car, position, other_cars, col_mask=None, pedestrians=()):
     """Move only when the visible vehicle silhouette clears cars and map walls."""
     start = pygame.Vector2(car.pos)
     destination = pygame.Vector2(position)
     movement = destination - start
     steps = max(1, math.ceil(movement.length() / 6.0))
-    candidate_mask = _vehicle_mask(car)
-    collision_area_limit = max(12, round(candidate_mask.count() * 0.10))
-    obstacle_mask = _world_obstacle_mask(col_mask) if col_mask is not None else None
-    other_cars = other_cars or ()
-
+    initial_static_overlap = _static_overlap_area(car, start, col_mask)
+    initial_collision_limit = max(12, round(_vehicle_mask(car).count() * 0.10))
+    if (
+        movement.length_squared() == 0
+        and initial_static_overlap is not None
+        and initial_static_overlap >= initial_collision_limit
+    ):
+        return False
     for step in range(1, steps + 1):
         candidate_position = start + movement * (step / steps)
-        candidate_rect = _rotated_car_rect(car, candidate_position)
-
-        for other in other_cars:
-            if other is car or not getattr(other, "is_alive", True):
+        collision_type, _entity = _collision_at_position(
+            car, candidate_position, other_cars, col_mask, pedestrians
+        )
+        if collision_type == "static" and initial_static_overlap:
+            candidate_overlap = _static_overlap_area(car, candidate_position, col_mask)
+            if candidate_overlap is not None and candidate_overlap <= initial_static_overlap:
                 continue
-            other_pos = getattr(other, "pos", None)
-            if other_pos is None:
-                continue
-            safe_distance = _safe_stopping_distance(car, other)
-            if candidate_position.distance_squared_to(other_pos) > safe_distance**2:
-                continue
-            other_rect = _rotated_car_rect(other, other_pos)
-            if not candidate_rect.colliderect(other_rect):
-                continue
-            offset = (
-                other_rect.left - candidate_rect.left,
-                other_rect.top - candidate_rect.top,
-            )
-            if candidate_mask.overlap(_vehicle_mask(other), offset) is not None:
-                return False
-
-        if obstacle_mask is not None:
-            mask_w, mask_h = obstacle_mask.get_size()
-            if (
-                candidate_rect.left < 0
-                or candidate_rect.top < 0
-                or candidate_rect.right > mask_w
-                or candidate_rect.bottom > mask_h
-            ):
-                return False
-            # Ignore narrow painted lane dashes, but block when a meaningful
-            # portion of the actual textured car body overlaps a wall.
-            overlap = candidate_mask.overlap_area(
-                obstacle_mask, (-candidate_rect.left, -candidate_rect.top)
-            )
-            if overlap >= collision_area_limit:
-                return False
+        if collision_type is not None:
+            return False
     return True
 
 
@@ -430,27 +667,108 @@ def _probe_wall_distance(car, angle, max_distance, col_mask):
         car.angle = original_angle
 
 
-def _vehicle_ahead_gap(car, obstacles):
-    """Signed free space to the nearest car in front (``inf`` if none)."""
-    forward = _forward(car.angle)
-    side = pygame.Vector2(-forward.y, forward.x)
-    best_gap = float("inf")
+def _vehicle_ahead_gap(car, obstacles, col_mask=None):
+    sensors = _traffic_sensors(car, obstacles, col_mask)
+    gap = sensors[0]
+    return float("inf") if gap >= 110.0 else gap
+
+
+def _probe_sensor_wall(car, angle, max_distance, col_mask):
+    if col_mask is None:
+        return max_distance
+    obstacle_mask = _world_obstacle_mask(col_mask)
+    origin = pygame.Vector2(car.pos)
+    direction = _forward(angle)
+    side = pygame.Vector2(-direction.y, direction.x)
+    mask_width, mask_height = obstacle_mask.get_size()
+    for distance in range(8, int(max_distance) + 1, 8):
+        for offset in (-12.0, 0.0, 12.0):
+            point = origin + direction * distance + side * offset
+            x, y = round(point.x), round(point.y)
+            if (
+                x < 0 or y < 0 or x >= mask_width or y >= mask_height
+                or obstacle_mask.get_at((x, y))
+            ):
+                return max(0.0, distance - 8.0)
+    return max_distance
+
+
+def _traffic_sensors(car, obstacles, col_mask):
+    """Return eight nearest obstacle distances, indexed by SENSOR_LAYOUT."""
+    origin = pygame.Vector2(car.pos)
+    results = []
+    for angle_offset, maximum in SENSOR_LAYOUT:
+        angle = car.angle + angle_offset
+        direction = _forward(angle)
+        side = pygame.Vector2(-direction.y, direction.x)
+        distance = _probe_sensor_wall(car, angle, maximum, col_mask)
+        for other in obstacles or ():
+            if other is car or not getattr(other, "is_alive", True):
+                continue
+            other_pos = getattr(other, "pos", None)
+            if other_pos is None:
+                continue
+            delta = pygame.Vector2(other_pos) - origin
+            along = delta.dot(direction)
+            lateral = abs(delta.dot(side))
+            own_extent = _vehicle_extent(car, angle)
+            other_extent = _vehicle_extent(other, angle, lateral=True)
+            if along <= 0 or lateral > own_extent * 0.35 + other_extent:
+                continue
+            distance = min(distance, max(0.0, along - own_extent - _vehicle_extent(other, angle)))
+        results.append(max(0.0, min(maximum, distance)))
+    return tuple(results)
+
+
+def _intersection_nodes():
+    incoming = {node: 0 for node in TRAFFIC_NODES}
+    for data in TRAFFIC_NODES.values():
+        for nxt in data["next"]:
+            if nxt in incoming:
+                incoming[nxt] += 1
+    return {
+        node for node, data in TRAFFIC_NODES.items()
+        if len(data["next"]) > 1 or incoming.get(node, 0) > 1
+    }
+
+
+_INTERSECTION_NODES = _intersection_nodes()
+
+
+def _junction_blocked(car, obstacles):
+    if car.target_node not in _INTERSECTION_NODES:
+        return False
+    center = pygame.Vector2(TRAFFIC_NODES[car.target_node]["pos"])
+    distance = car.pos.distance_to(center)
+    if distance > 150.0:
+        return False
     for other in obstacles:
         if other is car or not getattr(other, "is_alive", True):
             continue
-        other_pos = getattr(other, "pos", None)
-        if other_pos is None:
+        if other.pos.distance_to(center) > 105.0:
             continue
-        delta = other_pos - car.pos
-        distance = delta.length()
-        if distance > 420:
+        if getattr(other, "is_police", False) and getattr(other, "siren_active", False):
+            if not getattr(car, "is_police", False):
+                continue
+        if getattr(car, "is_police", False) and getattr(car, "siren_active", False):
             continue
-        projected = delta.dot(forward)
-        lateral = abs(delta.dot(side))
-        width = _safe_stopping_distance(car, other) + 18.0
-        if projected > -12.0 and lateral < width:
-            best_gap = min(best_gap, projected - _safe_stopping_distance(car, other))
-    return best_gap
+        return True
+    return False
+
+
+def _siren_yielding_police(car, obstacles):
+    for other in obstacles:
+        if (
+            other is car
+            or not getattr(other, "is_alive", True)
+            or not getattr(other, "is_police", False)
+            or not getattr(other, "siren_active", False)
+        ):
+            continue
+        delta = pygame.Vector2(other.pos) - car.pos
+        if delta.length() <= 180.0:
+            return True
+    return False
 
 
 def _wall_avoidance_angle(car, route_angle, wall_clear, lookahead, col_mask):
@@ -460,24 +778,47 @@ def _wall_avoidance_angle(car, route_angle, wall_clear, lookahead, col_mask):
     heading rather than the current orientation, so a car pinned against a
     wall can never ratchet itself sideways frame after frame.
     """
-    left = _probe_wall_distance(car, route_angle - _AVOID_ANGLE, lookahead, col_mask)
-    right = _probe_wall_distance(car, route_angle + _AVOID_ANGLE, lookahead, col_mask)
-    clearer_distance = max(left, right)
-    if clearer_distance <= wall_clear + 12.0:
+    probe_distance = min(max(60.0, lookahead), 110.0)
+    candidates = []
+    for offset in (-35.0, 35.0, -55.0, 55.0):
+        candidate_angle = (route_angle + offset) % 360.0
+        destination = car.pos + _forward(candidate_angle) * probe_distance
+        original_angle = car.angle
+        car.angle = candidate_angle
+        try:
+            path_is_clear = can_move_to(car, destination, (), col_mask)
+        finally:
+            car.angle = original_angle
+        if path_is_clear:
+            clearance = _probe_wall_distance(
+                car, candidate_angle, probe_distance, col_mask
+            )
+            candidates.append((clearance, -abs(offset), candidate_angle))
+    if not candidates:
         return route_angle
-    side_angle = route_angle + (-_AVOID_ANGLE if left > right else _AVOID_ANGLE)
-    weight = _clamp((lookahead - wall_clear) / max(lookahead, 1.0), 0.25, 0.9)
-    return _blend_angles(route_angle, side_angle, weight)
+    return max(candidates)[2]
 
 
 class TrafficCar:
     def __init__(self, start_node_id, bot_id):
         self.id = bot_id
         self.is_police = False
+        self.siren_active = False
+        self.player_target = False
         self.vehicle_class = "sedan"
         self.is_alive = True
         self.health = 300.0
         self.max_health = 300.0
+        self.mass = 1700.0
+        self.motion_velocity = pygame.Vector2()
+        self.lateral_friction = 0.075
+        self.turn_signal_side = 0
+        self.turn_signal_timer = 0.0
+        self.last_known_pos = None
+        self.has_visual_contact = False
+        self.search_timer = 0.0
+        self.search_expired = False
+        self.damage_zones = {"front": 100.0, "rear": 100.0, "left": 100.0, "right": 100.0}
         self.death_timer = 0.0
         self.pos = pygame.Vector2(TRAFFIC_NODES[start_node_id]["pos"])
         self.target_node = random.choice(TRAFFIC_NODES[start_node_id]["next"])
@@ -494,6 +835,13 @@ class TrafficCar:
         self.collision_recoil = 0.0
         self.just_hit = False
         self.stuck_timer = 0
+        self.blocked_timer = 0.0
+        self.reverse_timer = 0.0
+        self.reverse_steer = 0.0
+        self.offscreen_stuck_timer = 0.0
+        self.detour_angle = None
+        self.detour_timer = 0.0
+        self.sensor_distances = tuple(length for _, length in SENSOR_LAYOUT)
         self.horn_pause_timer = 0.0
         self.fire_cooldown = 0.0
         self.is_arrested = False
@@ -504,7 +852,9 @@ class TrafficCar:
 
     # -- reaction helpers ---------------------------------------------------
 
-    def register_collision(self, impact_speed=0.0, frame_scale=1.0):
+    def register_collision(
+        self, impact_speed=0.0, frame_scale=1.0, *, apply_recoil=True
+    ):
         """Apply a recoil impulse after hitting a car or a wall.
 
         Public so the engine (or tests) can notify a car about an external
@@ -514,10 +864,21 @@ class TrafficCar:
             return
         impact = max(0.0, float(impact_speed))
         self.just_hit = True
+        self.health = max(0.0, self.health - min(45.0, impact * 2.0))
+        self.damage_zones["front"] = max(
+            0.0, self.damage_zones["front"] - min(45.0, impact * 2.0)
+        )
+        if self.health <= 0.0:
+            self.is_alive = False
+            self.death_timer = 600.0
+            self.current_speed = self.speed = 0.0
+            return
         self.collision_recoil = max(self.collision_recoil, 8.0 * max(frame_scale, 1.0))
-        self.current_speed = -min(impact * 0.18, _kmh_to_speed(10.0))
-        self.speed = self.current_speed
-        self.stuck_timer += frame_scale * 1.5
+        if apply_recoil:
+            self.current_speed = -min(impact * 0.18, _kmh_to_speed(10.0))
+            self.speed = self.current_speed
+            self.motion_velocity *= -0.15
+            self.stuck_timer += frame_scale * 1.5
         # A tiny jitter breaks symmetrical stand-offs; keep it small and only
         # apply it to genuinely new impacts so a car pinned against a wall does
         # not slowly spin in place.
@@ -528,7 +889,9 @@ class TrafficCar:
         self.just_hit = False
         self.collision_recoil = max(0.0, self.collision_recoil - frame_scale)
 
-    def _advance(self, obstacles, col_mask, frame_scale, heading=None):
+    def _advance(
+        self, obstacles, col_mask, frame_scale, heading=None, pedestrians=()
+    ):
         """Integrate the current speed, probing sideways when blocked.
 
         ``heading`` is the preferred steering direction; detour angles are
@@ -541,8 +904,25 @@ class TrafficCar:
             return False
 
         forward = _forward(self.angle)
-        candidate = self.pos + forward * speed * frame_scale
-        if can_move_to(self, candidate, obstacles, col_mask):
+        if self.motion_velocity.length_squared() <= 1e-8:
+            self.motion_velocity = forward * speed
+        side = pygame.Vector2(-forward.y, forward.x)
+        longitudinal = self.motion_velocity.dot(forward)
+        lateral = self.motion_velocity.dot(side)
+        speed_ratio = min(1.0, _speed_to_kmh(speed) / 130.0)
+        lateral_blend = self.lateral_friction * (1.0 - 0.35 * speed_ratio)
+        longitudinal_blend = 0.24 * (1700.0 / max(self.mass, 500.0))
+        longitudinal = _approach(
+            longitudinal,
+            speed,
+            longitudinal_blend * max(1.0, frame_scale),
+        )
+        lateral *= max(0.0, 1.0 - lateral_blend * frame_scale)
+        self.motion_velocity = forward * longitudinal + side * lateral
+        candidate = self.pos + self.motion_velocity * frame_scale
+        if can_move_to(
+            self, candidate, obstacles, col_mask, pedestrians=pedestrians
+        ):
             self.pos = candidate
             self._clear_collision_state(frame_scale)
             return True
@@ -552,6 +932,30 @@ class TrafficCar:
         # never teleport across walls.  While still recoiling from a recent
         # impact we merely bleed off speed instead of re-triggering the whole
         # reaction (and its steering jitter) every frame.
+        collision_type, collision_entity = collision_at(
+            self, candidate, obstacles, col_mask, pedestrians=pedestrians
+        )
+        if collision_type == "vehicle" and collision_entity is not None:
+            normal = pygame.Vector2(self.pos) - pygame.Vector2(collision_entity.pos)
+            if normal.length_squared() <= 1e-8:
+                normal = -self.motion_velocity
+            _apply_vehicle_impulse(self, collision_entity, normal, frame_scale)
+            self.collision_recoil = max(self.collision_recoil, 4.0)
+            self._clear_collision_state(frame_scale)
+            return False
+        if collision_type == "pedestrian" and collision_entity is not None:
+            if (
+                hasattr(collision_entity, "motion_velocity")
+                and self.motion_velocity.length_squared() > 1e-8
+            ):
+                collision_entity.motion_velocity += (
+                    self.motion_velocity.normalize()
+                    * min(6.0, abs(speed) * 0.7)
+                )
+            if hasattr(collision_entity, "take_damage") and abs(speed) > 0.15:
+                collision_entity.take_damage(
+                    abs(speed) * 8.0, impact_vector=self.motion_velocity
+                )
         if self.collision_recoil <= 0.0:
             self.register_collision(speed, frame_scale)
         else:
@@ -564,7 +968,9 @@ class TrafficCar:
             self.angle = (base_heading + offset) % 360
             alt_forward = _forward(self.angle)
             alt = self.pos + alt_forward * max(abs(speed) * scale, 0.4) * frame_scale
-            if can_move_to(self, alt, obstacles, col_mask):
+            if can_move_to(
+                self, alt, obstacles, col_mask, pedestrians=pedestrians
+            ):
                 self.pos = alt
                 self.current_speed = max(0.4, abs(speed) * scale)
                 self.speed = self.current_speed
@@ -574,6 +980,32 @@ class TrafficCar:
         self.current_speed *= 0.5 ** frame_scale
         self.speed = self.current_speed
         return False
+
+    def _recover_from_stall(self, obstacles, col_mask):
+        sensors = _traffic_sensors(self, obstacles, col_mask)
+        if min(sensors[5:]) <= 25.0:
+            self.stuck_timer = 0.0
+            return False
+        left_clearance, right_clearance = sensors[3], sensors[4]
+        self.reverse_steer = -1.0 if left_clearance >= right_clearance else 1.0
+        self.reverse_timer = 72.0
+        self.current_speed = self.speed = -_kmh_to_speed(8.0)
+        self.stuck_timer = 0.0
+        return True
+
+    def _update_stall_state(self, obstacles, col_mask, frame_scale, blocked, player_car=None):
+        if blocked and abs(self.current_speed) * 60.0 < 5.0:
+            self.stuck_timer += frame_scale
+        else:
+            self.stuck_timer = 0.0
+        if blocked:
+            self.blocked_timer += frame_scale
+            if self.blocked_timer > 40 and random.random() < 1 - (1 - 0.02) ** frame_scale:
+                self.play_horn(player_car)
+        else:
+            self.blocked_timer = 0.0
+        if self.stuck_timer >= 2.5 * 60.0 and self.reverse_timer <= 0.0:
+            self._recover_from_stall(obstacles, col_mask)
 
     # -- main update --------------------------------------------------------
 
@@ -587,8 +1019,10 @@ class TrafficCar:
                 return True
         return False
 
-    def update(self, col_mask, player_car, other_traffic, _traffic_state, frame_scale=1.0,
-               weather_grip=None):
+    def update(
+        self, col_mask, player_car, other_traffic, _traffic_state, frame_scale=1.0,
+        weather_grip=None, pedestrians=(),
+    ):
         if not self.is_alive:
             self.death_timer = max(0.0, self.death_timer - frame_scale)
             return
@@ -605,20 +1039,44 @@ class TrafficCar:
         frame_scale = max(0.0, float(frame_scale))
         if frame_scale <= 0:
             return
+        self._collision_damage_cooldown = max(
+            0.0, getattr(self, "_collision_damage_cooldown", 0.0) - frame_scale
+        )
         grip = _resolve_grip(self, weather_grip, _traffic_state)
         obstacles = _collect_obstacles(player_car, other_traffic)
+        self.sensor_distances = _traffic_sensors(self, obstacles, col_mask)
 
         distance_to_node, angle_diff = _route_heading(self)
+        route_angle = self.angle + angle_diff
         lookahead = _lookahead_distance(self.current_speed, grip)
-        wall_clear = _probe_wall_distance(self, self.angle, lookahead, col_mask)
-        vehicle_gap = _vehicle_ahead_gap(self, obstacles)
+        wall_clear = _probe_wall_distance(self, route_angle, lookahead, col_mask)
+        wall_detour_angle = route_angle
+        if wall_clear < lookahead:
+            wall_detour_angle = _wall_avoidance_angle(
+                self, route_angle, wall_clear, lookahead, col_mask
+            )
+        sensor_min_gap = min(self.sensor_distances[:3])
+        vehicle_gap = self.sensor_distances[0]
+        if vehicle_gap >= 110.0:
+            vehicle_gap = float("inf")
 
         # Cruise, then yield to the vehicle in front and to walls.
         target_speed = self.max_speed * self.cruise_factor
-        if math.isfinite(vehicle_gap):
-            target_speed = min(target_speed, _clamp(vehicle_gap * 0.20, 0.0, self.max_speed))
+        if math.isfinite(vehicle_gap) or sensor_min_gap < 110.0:
+            if math.isfinite(vehicle_gap):
+                safety_buffer = 28.0 + min(18.0, abs(self.current_speed) * 2.0)
+                available_distance = max(0.0, vehicle_gap - safety_buffer)
+            else:
+                available_distance = max(0.0, sensor_min_gap - 15.0)
+            braking_rate = _brake_rate(self.current_speed, grip, emergency=True)
+            target_speed = min(
+                target_speed,
+                math.sqrt(2.0 * braking_rate * available_distance),
+            )
         if wall_clear < lookahead:
             target_speed = min(target_speed, _clamp((wall_clear - 12.0) * 0.22, 0.0, self.max_speed))
+            if abs(_angle_delta(wall_detour_angle, route_angle)) > 1.0:
+                target_speed = max(target_speed, _kmh_to_speed(8.0))
         # Slow down before a junction so the car can actually make the turn.
         if abs(angle_diff) > _TURN_START_DEGREES:
             target_speed = min(
@@ -627,41 +1085,71 @@ class TrafficCar:
             )
         if distance_to_node < _NODE_APPROACH_RADIUS and abs(angle_diff) > 40.0:
             target_speed = min(target_speed, max(_kmh_to_speed(14.0), distance_to_node * 0.05))
+        junction_hold = _junction_blocked(self, obstacles)
+        siren_yield = (
+            not self.is_police
+            and _siren_yielding_police(self, obstacles)
+        )
+        if junction_hold or siren_yield:
+            target_speed = 0.0
         if self.collision_recoil > 0:
             target_speed = min(target_speed, _kmh_to_speed(18.0))
 
+        normal_stop_distance = (
+            self.current_speed * self.current_speed
+            / max(2.0 * _brake_rate(self.current_speed, grip), 1e-6)
+        )
         emergency = (
             (wall_clear < 30.0 and _speed_to_kmh(self.current_speed) > 30.0)
-            or (math.isfinite(vehicle_gap) and vehicle_gap < 18.0
-                and _speed_to_kmh(self.current_speed) > 25.0)
+            or sensor_min_gap <= normal_stop_distance + 20.0
         )
-        self.current_speed = _control_speed(
-            self.current_speed, target_speed, grip, frame_scale, emergency
-        )
+        if self.reverse_timer > 0.0:
+            rear_clear = min(self.sensor_distances[5:])
+            if rear_clear > 25.0:
+                self.reverse_timer = max(0.0, self.reverse_timer - frame_scale)
+                self.angle = (
+                    self.angle + self.reverse_steer * 1.8 * frame_scale
+                ) % 360
+                self.current_speed = _approach(
+                    self.current_speed,
+                    -_kmh_to_speed(8.0),
+                    _brake_rate(self.current_speed, grip, emergency=True) * frame_scale,
+                )
+            else:
+                self.reverse_timer = 0.0
+                self.current_speed = self.speed = 0.0
+        else:
+            self.current_speed = _control_speed(
+                self.current_speed, target_speed, grip, frame_scale, emergency
+            )
 
         # Steer toward the route, avoiding a wall when one side is clearly open.
-        route_angle = self.angle + angle_diff
-        desired_angle = route_angle
-        if wall_clear < lookahead:
-            desired_angle = _wall_avoidance_angle(
-                self, route_angle, wall_clear, lookahead, col_mask
-            )
+        desired_angle = wall_detour_angle
+        desired_turn = _angle_delta(desired_angle, self.angle)
+        if wall_clear >= lookahead and desired_turn > 0 and self.sensor_distances[4] < 18.0:
+            desired_angle = self.angle - _AVOID_ANGLE
+        elif wall_clear >= lookahead and desired_turn < 0 and self.sensor_distances[3] < 18.0:
+            desired_angle = self.angle + _AVOID_ANGLE
         turn_rate = _effective_turn_rate(self, grip) * frame_scale
         self.angle = (self.angle + _clamp(_angle_delta(desired_angle, self.angle),
                                           -turn_rate, turn_rate)) % 360
 
-        self._advance(obstacles, col_mask, frame_scale, heading=desired_angle)
+        if self.detour_timer > 0:
+            desired_angle = self.detour_angle
+            self.detour_timer = max(0.0, self.detour_timer - frame_scale)
+        self._advance(
+            obstacles, col_mask, frame_scale, heading=desired_angle,
+            pedestrians=pedestrians,
+        )
 
         blocked = (
-            (math.isfinite(vehicle_gap) and vehicle_gap < 24.0)
+            (vehicle_gap < 48.0)
+            or sensor_min_gap < 30.0
             or wall_clear < 26.0
+            or junction_hold
+            or siren_yield
         )
-        if blocked:
-            self.stuck_timer += frame_scale
-            if self.stuck_timer > 40 and random.random() < 1 - (1 - 0.02) ** frame_scale:
-                self.play_horn(player_car)
-        else:
-            self.stuck_timer = 0
+        self._update_stall_state(obstacles, col_mask, frame_scale, blocked, player_car)
 
         self.speed = self.current_speed
         self.image = get_rotated_resources(self.angle)
@@ -697,6 +1185,19 @@ class TrafficCar:
             pygame.draw.circle(screen, (150, 25, 28), (round(draw_pos[0]), round(draw_pos[1])), 7)
             return
         screen.blit(self.image, self.image.get_rect(center=draw_pos))
+        distance, turn = _route_heading(self)
+        if distance < 170.0 and abs(turn) > 24.0 and (
+            pygame.time.get_ticks() // 350
+        ) % 2:
+            forward = _forward(self.angle)
+            side = pygame.Vector2(-forward.y, forward.x)
+            turn_side = side * (13.0 if turn > 0 else -13.0)
+            center = pygame.Vector2(draw_pos)
+            for lamp in (center + forward * 39 + turn_side, center - forward * 39 + turn_side):
+                pygame.draw.circle(
+                    screen, (255, 165, 35),
+                    (round(lamp.x), round(lamp.y)), 4,
+                )
 
     def take_damage(self, amount: float) -> None:
         if not self.is_alive:
@@ -722,11 +1223,15 @@ class PoliceTrafficCar(TrafficCar):
     def __init__(self, start_node_id, bot_id):
         super().__init__(start_node_id, bot_id)
         self.is_police = True
+        self.mass = 1950.0
+        self.siren_active = False
+        self.player_target = False
+        self.fine_response = False
         self.vehicle_class = "pursuit"
         self.target_car = None
         self.state = "patrol"
-        # 72-92 km/h: fast enough to close a chase, still below the tuned car.
-        self.max_speed = _kmh_to_speed(random.uniform(72.0, 92.0))
+        # Keep standard patrols just below the player's 130 km/h sport profile.
+        self.max_speed = _kmh_to_speed(random.uniform(120.0, 123.0))
         self.rotation_speed = 5.0
         self.image = get_rotated_police_resources(self.angle)
 
@@ -744,24 +1249,96 @@ class PoliceTrafficCar(TrafficCar):
         target = min(candidates, key=lambda car: self.pos.distance_squared_to(car.pos))
         return target if self.pos.distance_to(target.pos) < 260 else None
 
-    def _move_toward(self, target_pos, speed, obstacles, col_mask, turn_rate, frame_scale=1.0,
-                     weather_grip=None):
+    def _move_toward(
+        self, target_pos, speed, obstacles, col_mask, turn_rate,
+        frame_scale=1.0, weather_grip=None, pedestrians=(),
+    ):
         vector = target_pos - self.pos
         if vector.length_squared() == 0:
             return False
         grip = _resolve_grip(self, weather_grip)
         desired_angle = math.degrees(math.atan2(vector.y, vector.x)) + 180
-        difference = _angle_delta(desired_angle, self.angle)
-        turn = max(_MIN_TURN_RATE, turn_rate * (0.45 + 0.55 * grip)) * frame_scale
-        self.angle = (self.angle + _clamp(difference, -turn, turn)) % 360
-        self.current_speed = _control_speed(
-            self.current_speed, max(0.0, speed), grip, frame_scale
+        route_angle = desired_angle
+        lookahead = max(80.0, _lookahead_distance(self.current_speed, grip))
+        wall_clear = _probe_wall_distance(self, desired_angle, lookahead, col_mask)
+        sensor_obstacles = [
+            obstacle for obstacle in obstacles
+            if not (self.state == "chasing" and obstacle is self.target_car)
+        ]
+        self.sensor_distances = _traffic_sensors(self, sensor_obstacles, col_mask)
+        if wall_clear < lookahead:
+            desired_angle = _wall_avoidance_angle(
+                self, desired_angle, wall_clear, lookahead, col_mask
+            )
+        wall_detour_active = (
+            wall_clear < lookahead
+            and abs(_angle_delta(desired_angle, route_angle)) > 1.0
         )
+        sensor_min_gap = min(self.sensor_distances[:3])
+        front_gap = self.sensor_distances[0]
+        target_speed = max(0.0, speed)
+        if front_gap < 24.0:
+            target_speed = 0.0
+        elif front_gap < 110.0 or sensor_min_gap < 110.0:
+            braking_rate = _brake_rate(self.current_speed, grip, emergency=True)
+            safety_buffer = 28.0 + min(18.0, abs(self.current_speed) * 2.0)
+            target_speed = min(
+                target_speed,
+                math.sqrt(
+                    2.0 * braking_rate
+                    * max(0.0, min(front_gap - safety_buffer, sensor_min_gap - 15.0))
+                ),
+            )
+        if wall_detour_active:
+            target_speed = max(target_speed, _kmh_to_speed(8.0))
+        desired_turn = _angle_delta(desired_angle, self.angle)
+        if wall_clear >= lookahead and desired_turn > 0 and self.sensor_distances[4] < 18.0:
+            desired_angle = self.angle - _AVOID_ANGLE
+        elif wall_clear >= lookahead and desired_turn < 0 and self.sensor_distances[3] < 18.0:
+            desired_angle = self.angle + _AVOID_ANGLE
+        if self.detour_timer > 0:
+            desired_angle = self.detour_angle
+            self.detour_timer = max(0.0, self.detour_timer - frame_scale)
+        difference = _angle_delta(desired_angle, self.angle)
+        speed_ratio = min(1.0, _speed_to_kmh(self.current_speed) / 130.0)
+        turn = max(
+            _MIN_TURN_RATE,
+            turn_rate * (0.45 + 0.55 * grip) * (1.0 - 0.55 * speed_ratio),
+        ) * frame_scale
+        self.angle = (self.angle + _clamp(difference, -turn, turn)) % 360
+        if self.reverse_timer > 0.0 and min(self.sensor_distances[5:]) > 25.0:
+            self.reverse_timer = max(0.0, self.reverse_timer - frame_scale)
+            self.angle = (self.angle + self.reverse_steer * 1.8 * frame_scale) % 360
+            self.current_speed = _approach(
+                self.current_speed,
+                -_kmh_to_speed(8.0),
+                _brake_rate(self.current_speed, grip, emergency=True) * frame_scale,
+            )
+        else:
+            self.reverse_timer = 0.0
+            self.current_speed = _control_speed(
+                self.current_speed, target_speed, grip, frame_scale
+            )
         self.speed = self.current_speed
-        return self._advance(obstacles, col_mask, frame_scale, heading=desired_angle)
+        advanced = self._advance(
+            obstacles, col_mask, frame_scale, heading=desired_angle,
+            pedestrians=pedestrians,
+        )
+        self._update_stall_state(
+            obstacles,
+            col_mask,
+            frame_scale,
+            self.collision_recoil > 0
+            or wall_clear < 26.0
+            or front_gap < 24.0
+            or sensor_min_gap < 15.0,
+        )
+        return advanced
 
-    def update(self, col_mask, player_car, other_traffic, _traffic_state, frame_scale=1.0,
-               weather_grip=None):
+    def update(
+        self, col_mask, player_car, other_traffic, _traffic_state, frame_scale=1.0,
+        weather_grip=None, pedestrians=(),
+    ):
         if not self.is_alive:
             # Match TrafficCar: run the wreck's death animation down so the
             # respawn sweep can retire it at the right time.
@@ -774,6 +1351,9 @@ class PoliceTrafficCar(TrafficCar):
             if self.arrest_timer <= 0:
                 self.is_arrested = False
             return
+        self._collision_damage_cooldown = max(
+            0.0, getattr(self, "_collision_damage_cooldown", 0.0) - frame_scale
+        )
         if self.state != "stopping" and self._pause_for_horn(frame_scale):
             return
 
@@ -793,25 +1373,40 @@ class PoliceTrafficCar(TrafficCar):
                     3.0,
                     frame_scale,
                     weather_grip=grip,
+                    pedestrians=pedestrians,
                 )
             self.target_car = self._find_target(other_traffic or ())
             if self.target_car is not None:
                 self.state = "chasing"
 
         elif self.state == "chasing":
+            self.siren_active = True
             target = self.target_car
             if target is None or not getattr(target, "is_alive", True) or getattr(target, "is_arrested", False):
                 self.target_car = None
                 self.state = "patrol"
+                self.siren_active = False
             else:
-                distance = self.pos.distance_to(target.pos)
+                target_pos = target.pos
+                if self.player_target and not self.has_visual_contact:
+                    if self.last_known_pos is None:
+                        self.last_known_pos = pygame.Vector2(target.pos)
+                    target_pos = self.last_known_pos
+                distance = self.pos.distance_to(target_pos)
                 # Stop just before the visible vehicle sprites can touch.
-                if distance <= _safe_stopping_distance(self, target):
+                if (
+                    (not self.player_target or self.has_visual_contact)
+                    and distance <= _safe_stopping_distance(self, target)
+                ):
                     self.state = "stopping"
+                elif self.player_target and not self.has_visual_contact and distance < 45.0:
+                    self.current_speed = 0.0
+                    self.speed = 0.0
                 else:
                     self._move_toward(
-                        target.pos, self.max_speed + 0.5, obstacles, col_mask,
+                        target_pos, self.max_speed, obstacles, col_mask,
                         4.5, frame_scale, weather_grip=grip,
+                        pedestrians=pedestrians,
                     )
 
         elif self.state == "stopping":
@@ -820,14 +1415,36 @@ class PoliceTrafficCar(TrafficCar):
                 target.current_speed = 0
                 if hasattr(target, "speed"):
                     target.speed = 0
+                if self.fine_response and self.player_target:
+                    target.is_stopped_by_police = True
+                    self.current_speed = 0.0
+                    self.state = "fine_stop"
+                    self.siren_active = False
+                elif not self.player_target:
+                    target.is_stopped_by_police = True
+                    if random.random() < 0.5:
+                        target.is_arrested = True
+                        target.arrest_timer = 300
+            if self.state != "fine_stop":
+                self.current_speed = 0.0
+                self.target_car = None
+                self.state = "patrol"
+                self.siren_active = False
+                self.player_target = False
+
+        elif self.state == "fine_stop":
+            target = self.target_car
+            if target is None or not getattr(target, "is_alive", True):
+                self.target_car = None
+                self.player_target = False
+                self.fine_response = False
+                self.state = "patrol"
+            else:
+                target.current_speed = 0.0
+                if hasattr(target, "speed"):
+                    target.speed = 0.0
                 target.is_stopped_by_police = True
-                # Preserve the copy's 50% detention behavior while the patrol continues.
-                if random.random() < 0.5:
-                    target.is_arrested = True
-                    target.arrest_timer = 300
             self.current_speed = 0.0
-            self.target_car = None
-            self.state = "patrol"
 
         self.speed = self.current_speed
         self.image = get_rotated_police_resources(self.angle)
@@ -852,7 +1469,7 @@ def respond_to_horn(cars, position, radius=500, pause_frames=45):
         car.horn_pause_timer = max(car.horn_pause_timer, pause_frames)
 
 
-def init_traffic(count, police_chance=0.25):
+def init_traffic(count, police_chance=0.11):
     """Create normal traffic and cops at game start, including outside training mode."""
     if count <= 0:
         return []
@@ -861,8 +1478,11 @@ def init_traffic(count, police_chance=0.25):
     while len(starts) < count:
         starts.append(random.choice(node_ids))
 
-    chance = min(0.30, max(0.20, police_chance))
-    police_count = max(1, min(count, round(count * random.uniform(chance - 0.05, chance + 0.05))))
+    chance = min(0.13, max(0.10, police_chance))
+    police_count = max(
+        1,
+        min(count, round(count * random.uniform(chance - 0.02, chance + 0.02))),
+    )
     police_indices = set(random.sample(range(count), police_count))
 
     cars = []

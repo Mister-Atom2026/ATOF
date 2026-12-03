@@ -44,6 +44,205 @@ def collision_obstacles(npc_cars, parked_cars=None, current_car=None):
     return obstacles
 
 
+def _has_clear_line_of_sight(start, end, col_mask):
+    if col_mask is None:
+        return True
+    return not projectile_hits_wall(start, end, col_mask)
+
+
+def _has_witness(position, npc_cars, pedestrians, col_mask, exclude=None):
+    position = pygame.Vector2(position)
+    if any(
+        police is not exclude
+        and getattr(police, "is_police", False)
+        and getattr(police, "is_alive", True)
+        and police.pos.distance_to(position) <= 700.0
+        and _has_clear_line_of_sight(position, police.pos, col_mask)
+        for police in npc_cars
+    ):
+        return True
+    for witness in (*npc_cars, *pedestrians):
+        if (
+            witness is None
+            or witness is exclude
+            or not getattr(witness, "is_alive", True)
+            or getattr(witness, "is_police", False)
+        ):
+            continue
+        witness_pos = getattr(witness, "pos", None)
+        if witness_pos is not None and witness_pos.distance_to(position) <= 260.0:
+            if (
+                _has_clear_line_of_sight(position, witness_pos, col_mask)
+                and random.random() < 0.5
+            ):
+                return True
+    return False
+
+
+def _apply_collision_penalty(wanted, car, *, witnessed=False):
+    """Apply a witnessed traffic fine or escalate an assault on police."""
+    if not getattr(car, "collision_fine_pending", False):
+        return False
+    car.collision_fine_pending = False
+    if getattr(car, "collision_type", None) not in ("vehicle", "pedestrian"):
+        return False
+    entity = getattr(car, "collision_entity", None)
+    if getattr(entity, "is_police", False) and car.collision_type == "vehicle":
+        wanted.raise_level(2, reason="assault")
+        return True
+    if getattr(entity, "is_police", False):
+        wanted.raise_level(3, reason="assault")
+        return True
+    if getattr(car, "collision_type", None) == "pedestrian":
+        wanted.raise_level(3, reason="assault")
+        return True
+    return bool(
+        wanted.report_administrative_fine(
+            random.randint(150, 300), "damage", witnessed=witnessed
+        )
+    )
+
+
+def _traffic_car_visible(car, camera, viewport_size, zoom, focus_position):
+    width, height = viewport_size
+    zoomed_width = max(width, int(width * zoom))
+    zoomed_height = max(height, int(height * zoom))
+    focus = camera.world_to_screen(focus_position)
+    focus_x = max(0, min(int(focus.x * zoom - width / 2), zoomed_width - width))
+    focus_y = max(0, min(int(focus.y * zoom - height / 2), zoomed_height - height))
+    screen_pos = camera.world_to_screen(car.pos)
+    screen_x = screen_pos.x * zoom - focus_x
+    screen_y = screen_pos.y * zoom - focus_y
+    return -100 <= screen_x <= width + 100 and -100 <= screen_y <= height + 100
+
+
+def _despawn_stalled_traffic(
+    npc_cars, camera, viewport_size, zoom, focus_position, frame_scale=1.0
+):
+    despawned = []
+    for npc in npc_cars:
+        if not getattr(npc, "is_alive", True) or getattr(npc, "is_police", False):
+            continue
+        visible = _traffic_car_visible(npc, camera, viewport_size, zoom, focus_position)
+        stalled = (
+            abs(getattr(npc, "current_speed", 0.0)) * 60.0 < 5.0
+            or getattr(npc, "reverse_timer", 0.0) > 0.0
+        )
+        if visible or not stalled:
+            npc.offscreen_stuck_timer = 0.0
+        else:
+            npc.offscreen_stuck_timer = max(
+                getattr(npc, "offscreen_stuck_timer", 0.0)
+                + max(0.0, frame_scale),
+                getattr(npc, "stuck_timer", 0.0),
+            )
+        if npc.offscreen_stuck_timer >= 4.0 * FPS:
+            despawned.append(npc)
+    for npc in despawned:
+        npc.is_alive = False
+        npc.death_timer = 0.0
+    if despawned:
+        npc_cars[:] = [npc for npc in npc_cars if npc not in despawned]
+    return len(despawned)
+
+
+def _assign_police_pursuit(
+    npc_cars, player_target, wanted_level, outstanding_fine=0,
+    col_mask=None, frame_scale=1.0,
+):
+    patrols = [
+        npc for npc in npc_cars
+        if getattr(npc, "is_police", False)
+        and getattr(npc, "is_alive", True)
+    ]
+    patrols.sort(key=lambda npc: npc.pos.distance_squared_to(player_target.pos))
+    response_range = 1200.0 if wanted_level else 700.0
+    visible_patrols = []
+    searching_patrols = []
+    for police in patrols:
+        visible = (
+            police.pos.distance_to(player_target.pos) <= response_range
+            and _has_clear_line_of_sight(player_target.pos, police.pos, col_mask)
+        )
+        police.has_visual_contact = visible
+        if visible:
+            police.last_known_pos = pygame.Vector2(player_target.pos)
+            police.search_timer = 0.0
+            police.search_expired = False
+            visible_patrols.append(police)
+        elif (
+            wanted_level
+            and getattr(police, "player_target", False)
+            and not getattr(police, "search_expired", False)
+        ):
+            searching_patrols.append(police)
+            last_known = getattr(police, "last_known_pos", None)
+            if (
+                last_known is not None
+                and police.pos.distance_to(last_known) <= 45.0
+            ):
+                police.search_timer += max(0.0, frame_scale)
+                if police.search_timer >= 4.0 * FPS:
+                    police.search_expired = True
+            else:
+                police.search_timer = 0.0
+
+    patrol_limit = 3 if wanted_level else 1 if outstanding_fine else 0
+    active_ids = {id(npc) for npc in visible_patrols[:patrol_limit]}
+    if wanted_level:
+        active_ids.update(
+            id(npc) for npc in searching_patrols
+            if not getattr(npc, "search_expired", False)
+        )
+    for police in patrols:
+        if id(police) in active_ids:
+            if (
+                not wanted_level
+                and getattr(police, "fine_response", False)
+                and police.state == "fine_stop"
+                and police.target_car is player_target
+            ):
+                continue
+            police.target_car = player_target
+            police.player_target = True
+            police.fine_response = not bool(wanted_level)
+            police.state = "chasing"
+            police.siren_active = bool(wanted_level)
+        elif getattr(police, "player_target", False):
+            police.target_car = None
+            police.player_target = False
+            police.fine_response = False
+            police.state = "patrol"
+            police.siren_active = False
+            police.has_visual_contact = False
+
+
+def _player_arrested_by_police(npc_cars, player_target, wanted, col_mask=None):
+    if not wanted.level:
+        return False
+    for police in npc_cars:
+        if (
+            getattr(police, "is_police", False)
+            and getattr(police, "is_alive", True)
+            and getattr(police, "player_target", False)
+            and police.pos.distance_to(player_target.pos)
+            <= traffic._safe_stopping_distance(police, player_target) + 10.0
+            and _has_clear_line_of_sight(player_target.pos, police.pos, col_mask)
+        ):
+            wanted.level = 0
+            wanted.escape_timer = 0.0
+            wanted.vehicle_switch_decay = False
+            wanted.add_fine(300, "arrest")
+            if hasattr(player_target, "current_speed"):
+                player_target.current_speed = 0.0
+            if hasattr(player_target, "speed"):
+                player_target.speed = 0.0
+            if hasattr(player_target, "is_stopped_by_police"):
+                player_target.is_stopped_by_police = True
+            return True
+    return False
+
+
 WIDTH = _constants.WIDTH
 HEIGHT = _constants.HEIGHT
 FPS = _constants.FPS
@@ -264,6 +463,7 @@ _INTERACTION_TEXTS = {
         "fridge_full": "Already full", "fridge_close": "Esc  Close",
         "enter_gunshop": "Enter shop", "exit_gunshop": "Leave shop",
         "gunshop_browse": "Browse assortment",
+        "pick_up_uzi": "Pick up Uzi",
         "open_nightstand": "Open nightstand", "open_trunk": "Open trunk",
     },
     "Українська": {
@@ -279,6 +479,7 @@ _INTERACTION_TEXTS = {
         "fridge_full": "Ти вже ситий", "fridge_close": "Esc  Закрити",
         "enter_gunshop": "Увійти в магазин", "exit_gunshop": "Вийти з магазину",
         "gunshop_browse": "Переглянути асортимент",
+        "pick_up_uzi": "Підібрати Узі",
         "open_nightstand": "Відкрити тумбочку", "open_trunk": "Відкрити багажник",
     },
     "Русский": {
@@ -294,6 +495,7 @@ _INTERACTION_TEXTS = {
         "fridge_full": "Ты уже сыт", "fridge_close": "Esc  Закрыть",
         "enter_gunshop": "Войти в магазин", "exit_gunshop": "Выйти из магазина",
         "gunshop_browse": "Посмотреть ассортимент",
+        "pick_up_uzi": "Подобрать Узи",
         "open_nightstand": "Открыть тумбочку", "open_trunk": "Открыть багажник",
     },
     "Español": {
@@ -309,6 +511,7 @@ _INTERACTION_TEXTS = {
         "fridge_full": "Ya estás lleno", "fridge_close": "Esc  Cerrar",
         "enter_gunshop": "Entrar en la tienda", "exit_gunshop": "Salir de la tienda",
         "gunshop_browse": "Ver surtido",
+        "pick_up_uzi": "Recoger Uzi",
         "open_nightstand": "Abrir mesita de noche", "open_trunk": "Abrir maletero",
     },
     "Deutsch": {
@@ -324,6 +527,7 @@ _INTERACTION_TEXTS = {
         "fridge_full": "Schon satt", "fridge_close": "Esc  Schließen",
         "enter_gunshop": "Laden betreten", "exit_gunshop": "Laden verlassen",
         "gunshop_browse": "Sortiment ansehen",
+        "pick_up_uzi": "Uzi aufheben",
         "open_nightstand": "Nachttisch öffnen", "open_trunk": "Kofferraum öffnen",
     },
     "Français": {
@@ -339,6 +543,7 @@ _INTERACTION_TEXTS = {
         "fridge_full": "Vous êtes déjà rassasié", "fridge_close": "Esc  Fermer",
         "enter_gunshop": "Entrer dans le magasin", "exit_gunshop": "Quitter le magasin",
         "gunshop_browse": "Voir l'assortiment",
+        "pick_up_uzi": "Ramasser l'Uzi",
         "open_nightstand": "Ouvrir la table de chevet", "open_trunk": "Ouvrir le coffre",
     },
 }
@@ -840,6 +1045,7 @@ class SceneTransition:
 
 class RenderLayer(IntEnum):
     BACKGROUND = 0
+    DECALS = 5
     WORLD = 10
     LIGHTING = 20
     UI = 30
@@ -1157,23 +1363,14 @@ def load_game_audio() -> GameAudio:
         "grass": load_sound("footstep_on_grass.wav"),
         "house": load_sound("footstep_on_wood.wav"),
     }
-    weapon_sounds = {}
-    try:
-        weapon_sounds["pistol_reload"] = load_sound("pistol_reload.wav")
-    except (pygame.error, OSError):
-        pass
-    try:
-        weapon_sounds["shotgun_reload"] = load_sound("shotgun_reload.wav")
-    except (pygame.error, OSError):
-        pass
-    try:
-        weapon_sounds["rifle_reload"] = load_sound("rifle_reload.wav")
-    except (pygame.error, OSError):
-        pass
-    try:
-        weapon_sounds["smg_reload"] = load_sound("smg_reload.wav")
-    except (pygame.error, OSError):
-        pass
+    weapon_sounds = {
+        "pistol_reload": load_sound("mathew37_reload.wav"),
+        "uzi_reload": load_sound("uzi_reload.wav"),
+        "shotgun_reload": load_sound("svityaz111_reload.wav"),
+        "shotgun_quick_reload": load_sound("svityaz111_quick_reload.wav"),
+        "rifle_reload": load_sound("goida_g10_reload.wav"),
+        "machinegun_reload": load_sound("borzik_mk2_reload.wav"),
+    }
     try:
         weapon_sounds["shot"] = load_sound("gunshot.wav")
     except (pygame.error, OSError):
@@ -1492,10 +1689,51 @@ def projectile_hits_wall(start, end, collision_mask) -> bool:
     return False
 
 
-def _play_shot_sound(sound):
+def _pedestrian_path_clear(start, end, collision_mask, radius, vehicles=()):
+    start = pygame.Vector2(start)
+    end = pygame.Vector2(end)
+    if collision_mask is not None:
+        obstacle_mask = traffic._world_obstacle_mask(collision_mask)
+        mask_width, mask_height = obstacle_mask.get_size()
+        offsets = (
+            (0, 0),
+            *((round(math.cos(index * math.tau / 8) * radius),
+               round(math.sin(index * math.tau / 8) * radius))
+              for index in range(8)),
+        )
+        wall_steps = max(1, math.ceil(start.distance_to(end) / 5.0))
+        for index in range(wall_steps + 1):
+            point = start.lerp(end, index / wall_steps)
+            for dx, dy in offsets:
+                x, y = round(point.x) + dx, round(point.y) + dy
+                if (
+                    x < 0 or y < 0 or x >= mask_width or y >= mask_height
+                    or obstacle_mask.get_at((x, y))
+                ):
+                    return False
+    steps = max(1, math.ceil(start.distance_to(end) / 8.0))
+    for index in range(steps + 1):
+        point = start.lerp(end, index / steps)
+        for vehicle in vehicles or ():
+            if (
+                vehicle is None or not getattr(vehicle, "is_alive", True)
+                or getattr(vehicle, "is_pedestrian", False)
+            ):
+                continue
+            delta = point - pygame.Vector2(vehicle.pos)
+            bearing = math.degrees(math.atan2(delta.y, delta.x))
+            clearance = traffic._vehicle_extent(vehicle, bearing) + radius + 3.0
+            if delta.length_squared() < clearance * clearance:
+                return False
+    return True
+
+
+def _play_shot_sound(sound, volume=1.0):
     if sound is not None:
         try:
-            sound.play()
+            channel = sound.play()
+            if volume < 1.0 and channel is not None:
+                channel.set_volume(max(0.0, volume))
         except (pygame.error, AttributeError):
             pass
 
@@ -1522,10 +1760,41 @@ def _weapon_geometry(start, direction, weapon_type, weapon_texture=None):
 
 
 class WeaponWheel:
-    FIREARM_TYPES = ("pistol", "shotgun", "rifle")
-    WEAPONS = ("none", "pistol", "shotgun", "rifle", "knife")  # legacy compatibility
-    STARTING_AMMO = {"pistol": 7, "shotgun": 5, "rifle": 50}
-    STARTING_RESERVE_AMMO = {"pistol": 30, "shotgun": 0, "rifle": 0}
+    FIREARM_TYPES = ("pistol", "uzi", "shotgun", "rifle", "machinegun")
+    WEAPONS = ("none", *FIREARM_TYPES, "knife")
+    STARTING_AMMO = {
+        "pistol": 7, "uzi": 30, "shotgun": 5, "rifle": 50, "machinegun": 100
+    }
+    STARTING_RESERVE_AMMO = {
+        "pistol": 30, "uzi": 60, "shotgun": 0, "rifle": 0, "machinegun": 0
+    }
+    WEAPON_DISPLAY_NAMES = {
+        "pistol": "Mathew 37",
+        "uzi": "Узі",
+        "shotgun": "Svityaz 111",
+        "rifle": "Goida G-10",
+        "machinegun": "Borzik MK2",
+    }
+    WEAPON_PRICES = {
+        "pistol": 800, "uzi": 0, "shotgun": 2400,
+        "rifle": 3200, "machinegun": 6800,
+    }
+    MOD_PRICES = {
+        "extended_magazine": 450,
+        "quick_extractor": 550,
+        "silencer": 700,
+        "collimator": 650,
+        "compensator": 500,
+        "reinforced_barrel": 900,
+    }
+    WEAPON_MODS = {
+        "extended_magazine",
+        "silencer",
+        "collimator",
+        "compensator",
+        "reinforced_barrel",
+        "quick_extractor",
+    }
 
     WEAPON_STATS = {
         "pistol": {
@@ -1540,6 +1809,23 @@ class WeaponWheel:
             "projectile_speed": 26.0,
             "range": 900.0,
             "handedness": "one_handed",
+            "noise_radius": 700.0,
+            "recoil": 0.0,
+        },
+        "uzi": {
+            "name_key": "uzi",
+            "damage": 18.0,
+            "fire_delay": 0.12,
+            "reload_time": 1.55,
+            "mag_size": 30,
+            "reserve_max": 180,
+            "spread_count": 1,
+            "spread_angles": (0,),
+            "projectile_speed": 29.0,
+            "range": 700.0,
+            "handedness": "two_handed",
+            "noise_radius": 850.0,
+            "recoil": 2.4,
         },
         "shotgun": {
             "name_key": "shotgun",
@@ -1553,6 +1839,8 @@ class WeaponWheel:
             "projectile_speed": 21.0,
             "range": 500.0,
             "handedness": "two_handed",
+            "noise_radius": 1050.0,
+            "recoil": 0.0,
         },
         "rifle": {
             "name_key": "rifle",
@@ -1566,6 +1854,23 @@ class WeaponWheel:
             "projectile_speed": 35.0,
             "range": 1200.0,
             "handedness": "two_handed",
+            "noise_radius": 1100.0,
+            "recoil": 0.8,
+        },
+        "machinegun": {
+            "name_key": "machinegun",
+            "damage": 24.0,
+            "fire_delay": 0.1,
+            "reload_time": 2.5,
+            "mag_size": 100,
+            "reserve_max": 300,
+            "spread_count": 1,
+            "spread_angles": (0,),
+            "projectile_speed": 34.0,
+            "range": 1100.0,
+            "handedness": "two_handed",
+            "noise_radius": 1250.0,
+            "recoil": 3.2,
         },
         "knife": {
             "name_key": "knife",
@@ -1594,6 +1899,7 @@ class WeaponWheel:
         home_storage: list[dict] | None = None,
         car_storage: dict | None = None,
         carrying_out: list[dict] | None = None,
+        weapon_pickups: list[str] | None = None,
     ):
         saved_ammo = ammo_by_weapon if isinstance(ammo_by_weapon, Mapping) else {}
         saved_reserve = (
@@ -1613,10 +1919,11 @@ class WeaponWheel:
         self.reserve_ammo_by_weapon = {}
         for weapon in self.FIREARM_TYPES:
             stats = self.WEAPON_STATS[weapon]
+            magazine_max = round(stats["mag_size"] * 1.35)
             self.ammo_by_weapon[weapon] = bounded_count(
                 saved_ammo.get(weapon, self.STARTING_AMMO.get(weapon, stats["mag_size"])),
                 self.STARTING_AMMO.get(weapon, stats["mag_size"]),
-                stats["mag_size"],
+                magazine_max,
             )
             self.reserve_ammo_by_weapon[weapon] = bounded_count(
                 saved_reserve.get(weapon, self.STARTING_RESERVE_AMMO.get(weapon, 0)),
@@ -1632,6 +1939,8 @@ class WeaponWheel:
             self.ammo_by_weapon[legacy_weapon] = legacy_ammo
             self.reserve_ammo_by_weapon[legacy_weapon] = legacy_reserve
             self.carried_firearms = [{"type": legacy_weapon, "ammo": legacy_ammo, "reserve": legacy_reserve}] if selected != "none" else []
+            for item in self.carried_firearms:
+                item["mods"] = []
             # Legacy saves stored only one weapon, so upgrading to a shotgun or
             # rifle silently dropped the starter pistol. Restore it from defaults.
             if not any(item["type"] == "pistol" for item in self.carried_firearms):
@@ -1653,6 +1962,7 @@ class WeaponWheel:
                             self.STARTING_RESERVE_AMMO.get("pistol", 0),
                             pistol_stats["reserve_max"],
                         ),
+                        "mods": [],
                     }
                 )
             self.carried_knife = False
@@ -1669,9 +1979,21 @@ class WeaponWheel:
                 if wtype not in self.FIREARM_TYPES:
                     continue
                 stats = self.WEAPON_STATS[wtype]
-                mag = bounded_count(item.get("ammo", stats["mag_size"]), stats["mag_size"], stats["mag_size"])
+                mods = [
+                    mod for mod in item.get("mods", [])
+                    if isinstance(mod, str) and mod in self.WEAPON_MODS
+                ] if isinstance(item.get("mods", []), list) else []
+                effective_mag = self.magazine_capacity(wtype, mods)
+                mag = bounded_count(
+                    item.get("ammo", stats["mag_size"]),
+                    stats["mag_size"],
+                    effective_mag,
+                )
                 res = bounded_count(item.get("reserve", 0), 0, stats["reserve_max"])
-                self.carried_firearms.append({"type": wtype, "ammo": mag, "reserve": res})
+                self.carried_firearms.append({
+                    "type": wtype, "ammo": mag, "reserve": res,
+                    "mods": list(dict.fromkeys(mods)),
+                })
                 self.ammo_by_weapon[wtype] = mag
                 self.reserve_ammo_by_weapon[wtype] = res
             self.carried_knife = bool(carried_knife)
@@ -1691,6 +2013,9 @@ class WeaponWheel:
         self.home_storage = list(home_storage or [])[:7]
         self.car_storage = dict(car_storage or {})  # car_id -> list of items
         self.carrying_out = list(carrying_out or [])[:3]
+        self.weapon_pickups = set(
+            item for item in (weapon_pickups or []) if item == "uzi"
+        )
 
         self.wheel_open = False
         self.fire_button_held = False
@@ -1699,14 +2024,20 @@ class WeaponWheel:
         self.reload_start_time = 0.0
         self.reload_end_time = 0.0
         self._pending_ammo_transfer = 0
+        self._reload_duration = 0.0
+        self._reload_sound = None
+        self._recoil_accumulator = 0.0
+        self.last_shot_noise = None
 
         self.weapon_textures = {}
         texture_paths = {
             "pistol": "weapons/mathew37.png",
+            "uzi": "weapons/mathew37.png",
             "shotgun": "weapons/svityaz111.png",
         }
         texture_scales = {
             "pistol": 0.5,
+            "uzi": 0.5,
             "shotgun": 0.25,
         }
         for weapon, relative_path in texture_paths.items():
@@ -1743,6 +2074,154 @@ class WeaponWheel:
                     self.ammo_by_weapon[self.selected] = item["ammo"]
                     self.reserve_ammo_by_weapon[self.selected] = item["reserve"]
                     break
+
+    def bind_reload_audio(self, audio):
+        sound_keys = {
+            "pistol": "pistol_reload",
+            "uzi": "uzi_reload",
+            "shotgun": "shotgun_reload",
+            "rifle": "rifle_reload",
+            "machinegun": "machinegun_reload",
+        }
+        self.reload_sounds = dict(audio.weapon_sounds)
+        for weapon_type, sound_key in sound_keys.items():
+            sound = self.reload_sounds.get(sound_key)
+            if sound is not None:
+                self.WEAPON_STATS[weapon_type]["reload_time"] = sound.get_length()
+        quick_sound = self.reload_sounds.get("shotgun_quick_reload")
+        if quick_sound is not None:
+            self.quick_shotgun_reload_time = quick_sound.get_length()
+        self._reload_sound = None
+
+    @classmethod
+    def magazine_capacity(cls, weapon_type, mods=()):
+        base = cls.WEAPON_STATS[weapon_type]["mag_size"]
+        if "extended_magazine" in mods:
+            return round(base * 1.35)
+        return base
+
+    def selected_item(self, weapon_type=None):
+        weapon_type = weapon_type or self.selected
+        return next(
+            (item for item in self.carried_firearms
+             if item.get("type") == weapon_type),
+            None,
+        )
+
+    def stats_for(self, weapon_type=None, item=None):
+        weapon_type = weapon_type or self.selected
+        stats = dict(self.WEAPON_STATS[weapon_type])
+        item = item or self.selected_item(weapon_type)
+        mods = set(item.get("mods", ())) if item else set()
+        stats["mag_size"] = self.magazine_capacity(weapon_type, mods)
+        if "quick_extractor" in mods and weapon_type == "shotgun":
+            stats["reload_time"] = getattr(
+                self, "quick_shotgun_reload_time", stats["reload_time"] * 0.72
+            )
+        if "collimator" in mods:
+            stats["spread_angles"] = tuple(
+                angle * 0.5 for angle in stats["spread_angles"]
+            )
+        if "silencer" in mods:
+            stats["noise_radius"] *= 0.4
+        if "compensator" in mods:
+            stats["recoil"] *= 0.45
+        if "reinforced_barrel" in mods:
+            stats["damage"] *= 1.2
+        return stats
+
+    def item_locations(self, weapon_type):
+        locations = [
+            item for item in self.carried_firearms
+            if item.get("type") == weapon_type
+        ]
+        locations.extend(
+            item for item in self.home_storage
+            if item.get("type") == weapon_type
+        )
+        locations.extend(
+            item for items in self.car_storage.values()
+            for item in items if item.get("type") == weapon_type
+        )
+        locations.extend(
+            item for item in self.carrying_out
+            if item.get("type") == weapon_type
+        )
+        return locations
+
+    def can_take_to_carried(self, item):
+        if not item:
+            return False
+        weapon_type = item.get("type")
+        if weapon_type == "knife":
+            return not self.carried_knife
+        if weapon_type not in self.FIREARM_TYPES or len(self.carried_firearms) >= 2:
+            return False
+        handedness = self.WEAPON_STATS[weapon_type]["handedness"]
+        count = sum(
+            self.WEAPON_STATS[carried["type"]]["handedness"] == handedness
+            for carried in self.carried_firearms
+        )
+        return count == 0
+
+    def collect_uzi(self):
+        if "uzi" in self.weapon_pickups:
+            return False
+        item = {
+            "type": "uzi",
+            "ammo": self.STARTING_AMMO["uzi"],
+            "reserve": self.STARTING_RESERVE_AMMO["uzi"],
+            "mods": [],
+        }
+        if self.can_take_to_carried(item):
+            self.carried_firearms.append(item)
+        elif len(self.home_storage) < 7:
+            self.home_storage.append(item)
+        else:
+            return False
+        self.ammo_by_weapon["uzi"] = item["ammo"]
+        self.reserve_ammo_by_weapon["uzi"] = item["reserve"]
+        self.weapon_pickups.add("uzi")
+        if self.selected == "none" and item in self.carried_firearms:
+            self.selected = "uzi"
+            self._sync_selected_counts()
+        return True
+
+    def update_weapon_reserve(self, weapon_type, reserve):
+        reserve = max(
+            0, min(self.WEAPON_STATS[weapon_type]["reserve_max"], int(reserve))
+        )
+        self.reserve_ammo_by_weapon[weapon_type] = reserve
+        for item in self.item_locations(weapon_type):
+            item["reserve"] = reserve
+        if self.selected == weapon_type:
+            self._sync_selected_counts()
+
+    def install_mod(self, weapon_type, mod):
+        if (
+            not isinstance(mod, str)
+            or mod not in self.WEAPON_MODS
+            or (mod == "quick_extractor" and weapon_type != "shotgun")
+            or (mod == "extended_magazine" and weapon_type == "shotgun")
+        ):
+            return False
+        items = self.item_locations(weapon_type)
+        if not items:
+            return False
+        item = items[0]
+        installed = item.setdefault("mods", [])
+        if mod in installed:
+            return False
+        old_capacity = self.magazine_capacity(weapon_type, installed)
+        installed.append(mod)
+        new_capacity = self.magazine_capacity(weapon_type, installed)
+        if new_capacity > old_capacity:
+            item["ammo"] = min(
+                new_capacity,
+                item.get("ammo", 0) + new_capacity - old_capacity,
+            )
+            self.ammo_by_weapon[weapon_type] = item["ammo"]
+        return True
 
     def _write_back_selected_counts(self):
         if self.selected in self.FIREARM_TYPES:
@@ -1781,7 +2260,10 @@ class WeaponWheel:
 
     @ammo.setter
     def ammo(self, value: int) -> None:
-        stats = self.WEAPON_STATS.get(self.selected)
+        stats = (
+            self.stats_for(self.selected)
+            if self.selected in self.FIREARM_TYPES else None
+        )
         if not stats or self.selected not in self.FIREARM_TYPES:
             return
         try:
@@ -1800,6 +2282,8 @@ class WeaponWheel:
     @reserve_ammo.setter
     def reserve_ammo(self, value: int) -> None:
         stats = self.WEAPON_STATS.get(self.selected)
+        if self.selected in self.FIREARM_TYPES:
+            stats = self.stats_for(self.selected)
         if not stats or self.selected not in self.FIREARM_TYPES:
             return
         try:
@@ -1817,13 +2301,7 @@ class WeaponWheel:
         return not self.is_transporting
 
     def has_owned_firearm(self, weapon_type: str) -> bool:
-        return any(i.get("type") == weapon_type for i in self.carried_firearms) or any(
-            i.get("type") == weapon_type for i in self.home_storage
-        ) or any(
-            i.get("type") == weapon_type
-            for items in self.car_storage.values()
-            for i in items
-        )
+        return bool(self.item_locations(weapon_type))
 
     def process_event(self, event, screen_size) -> None:
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
@@ -1863,21 +2341,35 @@ class WeaponWheel:
     def reload(self, audio=None) -> int:
         if self.is_reloading or self.selected not in self.FIREARM_TYPES or self.is_transporting:
             return 0
-        stats = self.WEAPON_STATS[self.selected]
+        stats = self.stats_for(self.selected)
         if self.ammo >= stats["mag_size"] or self.reserve_ammo <= 0:
             return 0
 
+        item = self.selected_item()
+        sound_key = (
+            "shotgun_quick_reload"
+            if self.selected == "shotgun"
+            and item is not None
+            and "quick_extractor" in item.get("mods", ())
+            else f"{self.selected}_reload"
+        )
+        sounds = getattr(self, "reload_sounds", {})
+        if audio and hasattr(audio, "weapon_sounds"):
+            sounds = audio.weapon_sounds
+        sound = sounds.get(sound_key)
+        self._reload_duration = (
+            float(sound.get_length()) if sound is not None else stats["reload_time"]
+        )
+        self._reload_sound = sound
         self.is_reloading = True
         self.reload_start_time = time.perf_counter()
-        self.reload_end_time = self.reload_start_time + stats["reload_time"]
+        self.reload_end_time = self.reload_start_time + self._reload_duration
 
-        if audio and hasattr(audio, "weapon_sounds"):
-            sound_key = f"{self.selected}_reload"
-            if sound_key in audio.weapon_sounds:
-                try:
-                    audio.weapon_sounds[sound_key].play()
-                except (pygame.error, AttributeError):
-                    pass
+        if sound is not None:
+            try:
+                sound.play()
+            except (pygame.error, AttributeError):
+                pass
 
         transfer = min(stats["mag_size"] - self.ammo, self.reserve_ammo)
         self._pending_ammo_transfer = transfer
@@ -1900,8 +2392,11 @@ class WeaponWheel:
             return 0.0
         current_time = time.perf_counter()
         elapsed = current_time - self.reload_start_time
-        stats = self.WEAPON_STATS[self.selected]
-        return min(1.0, elapsed / stats["reload_time"])
+        stats = self.stats_for(self.selected)
+        return min(
+            1.0,
+            elapsed / max(self._reload_duration, 1e-6),
+        )
 
     def fire(self, origin, target, audio=None) -> list[Projectile]:
         if self.selected not in self.FIREARM_TYPES or self.is_reloading or self.is_transporting:
@@ -1909,7 +2404,7 @@ class WeaponWheel:
         if self.ammo <= 0:
             return []
 
-        stats = self.WEAPON_STATS[self.selected]
+        stats = self.stats_for(self.selected)
         current_time = time.perf_counter()
         if current_time - self.last_fire_time < stats["fire_delay"]:
             return []
@@ -1925,6 +2420,14 @@ class WeaponWheel:
         texture = self.weapon_textures.get(self.selected)
         _, muzzle_position = _weapon_geometry(origin, direction, self.selected, texture)
 
+        item = self.selected_item()
+        recoil = stats["recoil"]
+        self._recoil_accumulator = min(
+            8.0,
+            self._recoil_accumulator * 0.72 + recoil,
+        )
+        recoil_scale = 0.45 if item and "compensator" in item.get("mods", ()) else 1.0
+        accuracy_scale = 0.5 if item and "collimator" in item.get("mods", ()) else 1.0
         projectiles = []
         for angle in stats["spread_angles"]:
             projectile = create_projectile(
@@ -1936,12 +2439,30 @@ class WeaponWheel:
                 texture=self.projectile_texture if self.selected != "rifle" else None,
             )
             if projectile is not None:
-                projectile.velocity.rotate_ip(angle)
+                projectile.velocity.rotate_ip(
+                    angle + random.uniform(
+                        -self._recoil_accumulator * recoil_scale * accuracy_scale,
+                        self._recoil_accumulator * recoil_scale * accuracy_scale,
+                    )
+                )
                 projectile.remaining_range = stats["range"]
                 projectiles.append(projectile)
         if projectiles and audio is not None and hasattr(audio, "weapon_sounds"):
-            _play_shot_sound(audio.weapon_sounds.get("shot"))
+            _play_shot_sound(
+                audio.weapon_sounds.get("shot"),
+                0.4 if item and "silencer" in item.get("mods", ()) else 1.0,
+            )
+        if projectiles:
+            self.last_shot_noise = (
+                pygame.Vector2(origin),
+                stats["noise_radius"],
+            )
         return projectiles
+
+    def consume_shot_noise(self):
+        event = self.last_shot_noise
+        self.last_shot_noise = None
+        return event
 
     def fire_if_held(self, origin, target, audio=None) -> list[Projectile]:
         if not self.fire_button_held:
@@ -2081,7 +2602,9 @@ class WeaponWheel:
                 pygame.draw.circle(screen, (120, 120, 130), icon_center, 14, 2)
 
             key = weapon if weapon else "empty_slot"
-            label_text = labels.get(key, key.replace('_', ' ').title() if key else "-")
+            label_text = self.WEAPON_DISPLAY_NAMES.get(
+                weapon, labels.get(key, key.replace('_', ' ').title() if key else "-")
+            )
             color = (255, 255, 255) if selected else (220, 225, 235)
             label = font.render(label_text, True, color)
             screen.blit(label, label.get_rect(center=(int(position.x), int(position.y + 24))))
@@ -2124,6 +2647,8 @@ class WeaponWheel:
 class FleeingDriver:
     def __init__(self, position, fleeing_from):
         self.pos = pygame.Vector2(position)
+        self.is_pedestrian = True
+        self.collision_radius = 9
         direction = self.pos - pygame.Vector2(fleeing_from)
         if direction.length_squared() == 0:
             direction.update(1, 0)
@@ -2133,8 +2658,14 @@ class FleeingDriver:
         self.max_health = 60.0
         self.death_timer = 0.0
         self.lifetime = 1800.0
+        self.motion_velocity = pygame.Vector2()
+        self.blood_event = None
+        self.blood_event_cooldown = 0.0
 
-    def update(self, col_mask, frame_scale: float) -> None:
+    def update(self, col_mask, frame_scale: float, vehicles=()) -> None:
+        self.blood_event_cooldown = max(
+            0.0, self.blood_event_cooldown - frame_scale
+        )
         if not self.is_alive:
             self.death_timer = max(0.0, self.death_timer - frame_scale)
             return
@@ -2142,12 +2673,12 @@ class FleeingDriver:
         if self.lifetime <= 0:
             self.is_alive = False
             return
-        candidate = self.pos + self.direction * 2.8 * frame_scale
-        x, y = round(candidate.x), round(candidate.y)
-        if (
-            0 <= x < col_mask.get_width()
-            and 0 <= y < col_mask.get_height()
-            and col_mask.get_at((x, y))[:3] != (0, 0, 0)
+        self.motion_velocity *= 0.88 ** max(0.0, frame_scale)
+        candidate = self.pos + (
+            self.direction * 2.8 + self.motion_velocity
+        ) * frame_scale
+        if _pedestrian_path_clear(
+            self.pos, candidate, col_mask, self.collision_radius, vehicles
         ):
             self.pos = candidate
         elif random.random() < 0.04:
@@ -2163,30 +2694,363 @@ class FleeingDriver:
         pygame.draw.circle(screen, (40, 90, 220), center, 8)
         pygame.draw.circle(screen, (238, 190, 150), center, 4)
 
-    def take_damage(self, amount: float) -> None:
+    def take_damage(self, amount: float, *, impact_vector=None) -> None:
         if not self.is_alive:
             return
+        if self.blood_event_cooldown <= 0.0:
+            direction = (
+                pygame.Vector2(impact_vector)
+                if impact_vector is not None else pygame.Vector2()
+            )
+            self.blood_event = (pygame.Vector2(self.pos), direction)
+            self.blood_event_cooldown = 12.0
         self.health = max(0.0, self.health - max(0.0, amount))
         if self.health <= 0:
             self.is_alive = False
             self.death_timer = 600.0
 
 
+class BloodDecal:
+    LIFETIME = 2250.0
+    GROWTH_TIME = 90.0
+    DRAG_TIME = 120.0
+    MAX_DRAG = 90.0
+
+    def __init__(self, position, impact_vector, source=None):
+        self.position = pygame.Vector2(position)
+        direction = pygame.Vector2(impact_vector)
+        if direction.length_squared() <= 1e-8:
+            direction.update(1.0, 0.0)
+        self.direction = direction.normalize()
+        self.age = 0.0
+        self.source = source
+        self.last_source_position = (
+            pygame.Vector2(source.pos) if source is not None else self.position.copy()
+        )
+        self.drag_distance = 0.0
+        self.drag_points = [self.position.copy()]
+        side = pygame.Vector2(-self.direction.y, self.direction.x)
+        self.droplets = [
+            self.position + self.direction * distance + side * lateral
+            for distance, lateral in (
+                (17, -8), (25, 7), (34, -4), (13, 12),
+            )
+        ]
+
+    def update(self, frame_scale):
+        self.age += max(0.0, frame_scale)
+        if (
+            self.source is not None
+            and self.age <= self.DRAG_TIME
+            and self.drag_distance < self.MAX_DRAG
+        ):
+            current = pygame.Vector2(self.source.pos)
+            movement = current - self.last_source_position
+            if movement.length_squared() > 0.25:
+                allowed = min(
+                    movement.length(), self.MAX_DRAG - self.drag_distance
+                )
+                point = self.last_source_position + movement.normalize() * allowed
+                self.drag_points.append(point)
+                self.drag_distance += allowed
+                self.last_source_position = point
+        return self.age < self.LIFETIME
+
+    def draw(self, layer, offset_x, offset_y):
+        if self.age < self.GROWTH_TIME:
+            growth = self.age / self.GROWTH_TIME
+        else:
+            growth = 1.0
+        fade = min(1.0, max(0.0, (self.LIFETIME - self.age) / 600.0))
+        alpha = round(155 * fade)
+        if alpha <= 0:
+            return
+        x, y = round(self.position.x + offset_x), round(self.position.y + offset_y)
+        radius_x = max(2, round(7 + 16 * growth))
+        radius_y = max(2, round(4 + 8 * growth))
+        pygame.draw.ellipse(
+            layer, (72, 10, 17, alpha),
+            (x - radius_x, y - radius_y, radius_x * 2, radius_y * 2),
+        )
+        for index, drop in enumerate(self.droplets):
+            drop_x = round(drop.x + offset_x)
+            drop_y = round(drop.y + offset_y)
+            radius = max(1, round((3.0 - index * 0.35) * growth))
+            pygame.draw.circle(
+                layer, (91, 13, 20, round(alpha * 0.8)),
+                (drop_x, drop_y), radius,
+            )
+        if len(self.drag_points) > 1:
+            points = [
+                (round(point.x + offset_x), round(point.y + offset_y))
+                for point in self.drag_points
+            ]
+            pygame.draw.lines(
+                layer, (61, 8, 14, round(alpha * 0.75)), False, points, 5
+            )
+
+
+class AmbientPedestrian(FleeingDriver):
+    """A small, unnamed city walker using the existing pedestrian rendering."""
+
+    SIDEWALK_OFFSET = 130.0
+
+    def __init__(self, position, route=None):
+        direction = pygame.Vector2(1, 0).rotate(random.uniform(0.0, 360.0))
+        super().__init__(position, pygame.Vector2(position) - direction)
+        self.is_ambient = True
+        self.lifetime = 60.0 * 60.0
+        self.walk_timer = random.uniform(35.0, 120.0)
+        self.speed = random.uniform(0.45, 0.8)
+        self.clothing = random.choice(
+            ((72, 83, 105), (105, 78, 62), (72, 104, 82), (112, 108, 96))
+        )
+        self.route = route
+        self.route_phase = "sidewalk" if route else "idle"
+        self.target_node = None
+        self.target_sidewalk = None
+        self.crossing_node = None
+        self.walk_speed = self.speed
+        if route:
+            self._set_route(route)
+
+    def _set_route(self, route):
+        source, destination, side = route
+        self.route = (source, destination, side)
+        self.crossing_node = destination
+        self.target_sidewalk = _sidewalk_anchor(source, destination, side, True)
+        self.route_phase = "sidewalk"
+
+    def update(self, col_mask, frame_scale: float, vehicles=()) -> None:
+        self.blood_event_cooldown = max(
+            0.0, self.blood_event_cooldown - frame_scale
+        )
+        if not self.is_alive:
+            self.death_timer = max(0.0, self.death_timer - frame_scale)
+            return
+        self.lifetime -= frame_scale
+        self.walk_timer -= frame_scale
+        if self.lifetime <= 0.0:
+            self.is_alive = False
+            return
+        if self.route is None or self.route_phase == "idle":
+            return
+        if self.route_phase == "sidewalk":
+            target = self.target_sidewalk
+        elif self.route_phase == "crossing_to_node":
+            target = pygame.Vector2(traffic.TRAFFIC_NODES[self.crossing_node]["pos"])
+        else:
+            target = self.target_sidewalk
+        if target is None:
+            self.route_phase = "idle"
+            return
+        delta = target - self.pos
+        if delta.length() <= max(4.0, self.walk_speed * frame_scale):
+            self.pos = pygame.Vector2(target)
+            self._advance_route()
+            return
+        direction = delta.normalize()
+        speed = self.walk_speed
+        threatened = self._nearest_vehicle_threat(vehicles)
+        if threatened is not None:
+            vehicle, separation = threatened
+            vehicle_direction = pygame.Vector2(vehicle.pos) - self.pos
+            if (
+                separation < 175.0
+                and abs(getattr(vehicle, "current_speed", getattr(vehicle, "speed", 0.0))) > 0.25
+            ):
+                route_direction = (
+                    _sidewalk_anchor(
+                        self.route[0], self.route[1], self.route[2], True
+                    ) - _sidewalk_anchor(
+                        self.route[0], self.route[1], self.route[2], False
+                    )
+                )
+                if route_direction.length_squared():
+                    route_direction.normalize_ip()
+                    if route_direction.dot(vehicle_direction) > 0:
+                        route_direction = -route_direction
+                    direction = route_direction
+                    speed = self.walk_speed * 1.8
+        candidate = self.pos + direction * speed * frame_scale
+        if _pedestrian_path_clear(
+            self.pos, candidate, col_mask, self.collision_radius, vehicles
+        ):
+            self.pos = candidate
+            self.direction = direction
+
+    def _nearest_vehicle_threat(self, vehicles):
+        nearest = None
+        for vehicle in vehicles or ():
+            if (
+                vehicle is None or not getattr(vehicle, "is_alive", True)
+                or getattr(vehicle, "is_pedestrian", False)
+            ):
+                continue
+            distance = self.pos.distance_to(vehicle.pos)
+            if nearest is None or distance < nearest[1]:
+                nearest = (vehicle, distance)
+        return nearest
+
+    def _advance_route(self):
+        if self.route_phase == "sidewalk":
+            self.route_phase = "crossing_to_node"
+            return
+        if self.route_phase == "crossing_to_node":
+            node = self.crossing_node
+            options = [
+                (node, nxt, side)
+                for nxt in traffic.TRAFFIC_NODES[node]["next"]
+                for side in (-1, 1)
+                if nxt in traffic.TRAFFIC_NODES
+                and pygame.Vector2(traffic.TRAFFIC_NODES[nxt]["pos"]).distance_to(
+                    traffic.TRAFFIC_NODES[node]["pos"]
+                ) > 1.0
+            ]
+            if not options:
+                options = [
+                    (source, node, side)
+                    for source, data in traffic.TRAFFIC_NODES.items()
+                    if node in data["next"]
+                    for side in (-1, 1)
+                ]
+            if not options:
+                self.route_phase = "idle"
+                return
+            self._set_route(random.choice(options))
+            self.route_phase = "crossing_to_sidewalk"
+            self.target_sidewalk = _sidewalk_anchor(
+                self.route[0], self.route[1], self.route[2], False
+            )
+            return
+        self.route_phase = "sidewalk"
+        self.crossing_node = self.route[1]
+        self.target_sidewalk = _sidewalk_anchor(
+            self.route[0], self.route[1], self.route[2], True
+        )
+
+    def draw(self, screen, offset_x: float, offset_y: float) -> None:
+        center = round(self.pos.x + offset_x), round(self.pos.y + offset_y)
+        if not self.is_alive:
+            return
+        pygame.draw.circle(screen, self.clothing, center, 7)
+        pygame.draw.circle(screen, (225, 185, 150), center, 3)
+
+
+def _maintain_ambient_pedestrians(pedestrians, center, col_mask):
+    """Keep a modest moving crowd close enough to participate in the world."""
+    limit = _constants.NPC_PEDESTRIAN_LIMIT
+    pedestrians[:] = [
+        ped for ped in pedestrians if ped.is_alive or ped.death_timer > 0.0
+    ]
+    center = pygame.Vector2(center)
+    routes = [
+        (source, destination, side)
+        for source, data in traffic.TRAFFIC_NODES.items()
+        for destination in data["next"]
+        if destination in traffic.TRAFFIC_NODES
+        and pygame.Vector2(data["pos"]).distance_to(
+            traffic.TRAFFIC_NODES[destination]["pos"]
+        ) > 1.0
+        for side in (-1, 1)
+    ]
+    attempts = 0
+    while (
+        sum(ped.is_alive for ped in pedestrians) < limit
+        and attempts < limit * 80
+        and routes
+    ):
+        attempts += 1
+        route = random.choice(routes)
+        start = _sidewalk_anchor(*route, at_destination=False)
+        end = _sidewalk_anchor(*route, at_destination=True)
+        fraction = random.uniform(0.08, 0.92)
+        position = start.lerp(end, fraction)
+        if center.distance_squared_to(position) < 220.0**2:
+            continue
+        x, y = round(position.x), round(position.y)
+        if not (0 <= x < col_mask.get_width() and 0 <= y < col_mask.get_height()):
+            continue
+        if not _pedestrian_path_clear(position, position, col_mask, 7):
+            continue
+        if any(ped.pos.distance_squared_to(position) < 70.0**2 for ped in pedestrians):
+            continue
+        pedestrians.append(AmbientPedestrian(position, route))
+
+
+def _sidewalk_anchor(source, destination, side, at_destination):
+    start = pygame.Vector2(traffic.TRAFFIC_NODES[source]["pos"])
+    end = pygame.Vector2(traffic.TRAFFIC_NODES[destination]["pos"])
+    direction = end - start
+    if direction.length_squared() <= 1e-8:
+        return start
+    direction.normalize_ip()
+    lateral = pygame.Vector2(-direction.y, direction.x)
+    node = end if at_destination else start
+    return node + lateral * (side * AmbientPedestrian.SIDEWALK_OFFSET)
+
+
 class HostileOfficer:
     def __init__(self, position):
         self.pos = pygame.Vector2(position)
+        self.is_pedestrian = True
+        self.collision_radius = 9
         self.fire_cooldown = 0.0
         self.is_alive = True
         self.health = 100.0
         self.max_health = 100.0
         self.death_timer = 0.0
+        self.walk_speed = 2.0
+        self.walk_heading = 0.0
+        self.blood_event = None
+        self.blood_event_cooldown = 0.0
 
-    def update(self, frame_scale: float) -> None:
+    def update(
+        self,
+        frame_scale: float,
+        target_position=None,
+        col_mask=None,
+        *,
+        pursue=False,
+        vehicles=(),
+    ) -> None:
         self.fire_cooldown = max(0.0, self.fire_cooldown - frame_scale)
+        self.blood_event_cooldown = max(
+            0.0, self.blood_event_cooldown - frame_scale
+        )
         if not self.is_alive:
             self.death_timer = max(0.0, self.death_timer - frame_scale)
+            return
+        if not pursue or target_position is None:
+            return
 
-    def take_damage(self, amount: float) -> None:
+        target_delta = pygame.Vector2(target_position) - self.pos
+        if target_delta.length_squared() <= 16.0**2:
+            return
+        desired_angle = math.degrees(math.atan2(target_delta.y, target_delta.x))
+        directions = [desired_angle, desired_angle - 45, desired_angle + 45,
+                      desired_angle - 90, desired_angle + 90]
+        step_distance = min(self.walk_speed * max(0.0, frame_scale), target_delta.length())
+        for angle in directions:
+            direction = pygame.Vector2(1, 0).rotate(angle)
+            candidate = self.pos + direction * step_distance
+            if _pedestrian_path_clear(
+                self.pos, candidate, col_mask, self.collision_radius, vehicles
+            ):
+                self.pos = candidate
+                self.walk_heading = angle
+                break
+
+    def take_damage(self, amount: float, *, impact_vector=None) -> None:
+        if not self.is_alive:
+            return
+        if self.blood_event_cooldown <= 0.0:
+            direction = (
+                pygame.Vector2(impact_vector)
+                if impact_vector is not None else pygame.Vector2()
+            )
+            self.blood_event = (pygame.Vector2(self.pos), direction)
+            self.blood_event_cooldown = 12.0
         self.health = max(0.0, self.health - max(0.0, amount))
         if self.health <= 0:
             self.is_alive = False
@@ -2476,6 +3340,14 @@ def _clip_headlight_beam(beam, beam_rect, world_origin, screen_origin, forward, 
 
 
 class Car:
+    PHYSICS_PROFILES = {
+        "sport": (1450.0, 1.12, 0.96, 1.08),
+        "stolen-sedan": (1720.0, 0.92, 1.08, 0.92),
+        "stolen-police": (1900.0, 0.88, 1.16, 0.86),
+        "pursuit": (1900.0, 0.88, 1.16, 0.86),
+        "heavy": (2300.0, 0.76, 1.28, 0.72),
+    }
+
     _ACCELERATION_BANDS = ((70.0, 0.9), (90.0, 0.35), (120.0, 0.16))
 
     # Player vehicle handling tuning.  All values are expressed in the same
@@ -2509,6 +3381,18 @@ class Car:
         self.accel = 0.09
         self.friction = 0.04
         self.brake_force = 0.3
+        self.mass, self.acceleration_factor, self.braking_factor, self.tire_grip = (
+            self.PHYSICS_PROFILES["sport"]
+        )
+        self.base_max_speed = self.max_speed
+        self.damage_zones = {"front": 100.0, "rear": 100.0, "left": 100.0, "right": 100.0}
+        self.damage_visual_stage = 0
+        self._damaged_image_cache = {}
+        self.camera_shake = 0.0
+        self._damage_steer_bias = 0.0
+        self.collision_sparks = []
+        self.turn_signal_side = 0
+        self.turn_signal_clear_timer = 0.0
         self.engine_upgrade = 0
         self.wheel_upgrade = 0
         self.motion_velocity = pygame.Vector2()
@@ -2518,6 +3402,10 @@ class Car:
 
         self.skid_marks = []
         self.just_hit = False
+        self.collision_type = None
+        self.collision_entity = None
+        self._collision_entity = None
+        self.collision_fine_pending = False
         self.is_drifting = False
         self.is_braking = False
 
@@ -2543,6 +3431,62 @@ class Car:
             self.image.fill((0, 0, 255))
         self.original_image = self.image.copy()
 
+    def apply_vehicle_profile(self, vehicle_class):
+        profile = self.PHYSICS_PROFILES.get(vehicle_class, self.PHYSICS_PROFILES["sport"])
+        self.mass, self.acceleration_factor, self.braking_factor, self.tire_grip = profile
+        self.vehicle_class = vehicle_class
+
+    def _damage_vehicle(self, impact_velocity, entity=None):
+        forward = pygame.Vector2(1, 0).rotate(-self.angle + 180)
+        side = pygame.Vector2(-forward.y, forward.x)
+        impact_direction = pygame.Vector2(impact_velocity)
+        if impact_direction.length_squared() == 0:
+            impact_direction = forward
+        longitudinal = impact_direction.dot(forward)
+        lateral = impact_direction.dot(side)
+        zone = (
+            "front" if longitudinal > abs(lateral)
+            else "rear" if longitudinal < -abs(lateral)
+            else "left" if lateral > 0
+            else "right"
+        )
+        other_mass = max(700.0, float(getattr(entity, "mass", 1500.0)))
+        impact = impact_velocity.length()
+        damage = min(45.0, impact * 2.2 * (other_mass / self.mass) ** 0.25)
+        self.damage_zones[zone] = max(0.0, self.damage_zones[zone] - damage)
+        self.health = max(0.0, self.health - damage)
+        impact_normal = {
+            "front": forward,
+            "rear": -forward,
+            "left": side,
+            "right": -side,
+        }[zone]
+        impact_point = self.pos + impact_normal * 30.0
+        for _ in range(min(8, max(2, int(impact // 2)))):
+            velocity = pygame.Vector2(
+                random.uniform(-2.8, 2.8), random.uniform(-3.2, 1.0)
+            )
+            self.collision_sparks.append(
+                [pygame.Vector2(impact_point), velocity, random.uniform(8.0, 16.0)]
+            )
+        self.collision_sparks[:] = self.collision_sparks[-24:]
+        self.camera_shake = max(self.camera_shake, min(12.0, impact * 1.5))
+        if self.health <= 0.0:
+            self.is_broken = True
+        front_damage = 100.0 - self.damage_zones["front"]
+        side_damage = (
+            (100.0 - self.damage_zones["left"])
+            - (100.0 - self.damage_zones["right"])
+        )
+        self.max_speed = self.base_max_speed * max(0.45, 1.0 - front_damage * 0.0035)
+        self._damage_steer_bias = max(-0.7, min(0.7, side_damage * 0.003))
+        stage = max(
+            int((100.0 - value) // 20.0) for value in self.damage_zones.values()
+        )
+        if stage != self.damage_visual_stage:
+            self.damage_visual_stage = stage
+            self._damaged_image_cache.clear()
+
     def _accelerate_forward(self, frame_scale, traction=1.0):
         remaining_frames = frame_scale
         max_kmh = self.max_speed * 8
@@ -2556,11 +3500,15 @@ class Car:
             for limit_kmh, acceleration_per_frame in self._ACCELERATION_BANDS:
                 if current_kmh < limit_kmh:
                     band_limit = min(limit_kmh, max_kmh)
-                    acceleration_per_frame *= traction
+                    acceleration_per_frame *= traction * self.acceleration_factor
                     break
             else:
                 band_limit = max_kmh
-                acceleration_per_frame = self._ACCELERATION_BANDS[-1][1] * traction
+                acceleration_per_frame = (
+                    self._ACCELERATION_BANDS[-1][1]
+                    * traction
+                    * self.acceleration_factor
+                )
 
             frames_to_limit = (band_limit - current_kmh) / acceleration_per_frame
             applied_frames = min(remaining_frames, frames_to_limit)
@@ -2570,7 +3518,9 @@ class Car:
 
     def _apply_brake(self, frame_scale, force, grip):
         """Decelerate toward a standstill, losing efficiency on slick roads."""
-        deceleration = force * max(self._BRAKE_GRIP_FLOOR, grip) * frame_scale
+        deceleration = (
+            force * self.braking_factor * max(self._BRAKE_GRIP_FLOOR, grip) * frame_scale
+        )
         if self.speed > 0:
             self.speed = max(0.0, self.speed - deceleration)
         elif self.speed < 0:
@@ -2603,21 +3553,61 @@ class Car:
             steer *= self._HANDBRAKE_STEER_BOOST
         steer_grip = self._STEER_GRIP_FLOOR + (1.0 - self._STEER_GRIP_FLOOR) * grip
         direction = 1 if self.speed > 0 else -1
-        self.angle += self.steer_input * steer * steer_grip * direction * frame_scale
+        self.angle += (
+            self.steer_input * steer * steer_grip * direction * frame_scale
+            + self._damage_steer_bias * frame_scale
+        )
 
-    def _resolve_collision(self, velocity, forward, npc_cars, col_mask):
+    def _resolve_collision(
+        self, velocity, forward, npc_cars, col_mask, pedestrians=(),
+        frame_scale=1.0,
+    ):
         """Stop, slide along a wall or bounce, without getting stuck jittering."""
         step = velocity
         impact_speed = velocity.length()
+        collision_type, collision_entity = traffic.collision_at(
+            self, self.pos + step, npc_cars, col_mask, pedestrians
+        )
+        if collision_type is None:
+            collision_type = "static"
+        self.collision_type = collision_type
+        self.collision_entity = collision_entity
+        if collision_type in ("vehicle", "pedestrian"):
+            self.collision_fine_pending = (
+                collision_entity is not self._collision_entity and impact_speed > 1.5
+            )
+            self._collision_entity = collision_entity
+        else:
+            self.collision_fine_pending = False
+            self._collision_entity = None
+
+        impulse_applied = False
+        if collision_type == "vehicle" and collision_entity is not None:
+            normal = self.pos - pygame.Vector2(collision_entity.pos)
+            if normal.length_squared() == 0:
+                normal = -velocity
+            impulse_applied = traffic._apply_vehicle_impulse(
+                self, collision_entity, normal, frame_scale
+            )
+        elif collision_type == "pedestrian" and collision_entity is not None:
+            if hasattr(collision_entity, "motion_velocity") and velocity.length_squared():
+                collision_entity.motion_velocity += velocity.normalize() * min(
+                    7.0, impact_speed * 0.8
+                )
+            if hasattr(collision_entity, "take_damage") and impact_speed > 1.5:
+                collision_entity.take_damage(
+                    impact_speed * 14.0, impact_vector=velocity
+                )
 
         if impact_speed > 1.5:
             self.just_hit = True
-            self.health = max(0.0, self.health - min(65.0, impact_speed * 2.0))
-            if self.health <= 0:
-                self.is_broken = True
+            if collision_type != "vehicle":
+                self._damage_vehicle(velocity, collision_entity)
 
         def is_clear(position):
-            return traffic.can_move_to(self, position, npc_cars, col_mask)
+            return traffic.can_move_to(
+                self, position, npc_cars, col_mask, pedestrians=pedestrians
+            )
 
         # A glancing impact should scrape along the obstacle instead of
         # stopping the car dead; keep whichever axis still has room.
@@ -2633,7 +3623,7 @@ class Car:
                 self.motion_velocity.x = 0
             if abs(step.y) > 0 and abs(best.y) < 1e-6:
                 self.motion_velocity.y = 0
-        elif impact_speed > 3.0:
+        elif impact_speed > 3.0 and not impulse_applied:
             # A solid hit rebounds proportionally to the impact energy.
             bounce = min(0.5, 0.15 + impact_speed * 0.02)
             self.motion_velocity *= -bounce
@@ -2656,8 +3646,16 @@ class Car:
         frame_scale=1.0,
         surface_map=None,
         weather_grip=1.0,
+        pedestrians=(),
     ):
         frame_scale = max(0.0, frame_scale)
+        self.just_hit = False
+        self.collision_type = None
+        self.collision_entity = None
+        self.collision_fine_pending = False
+        self._collision_damage_cooldown = max(
+            0.0, getattr(self, "_collision_damage_cooldown", 0.0) - frame_scale
+        )
         throttle = False
         brake_reverse = False
         handbrake_pressed = False
@@ -2710,7 +3708,10 @@ class Car:
                     self._apply_brake(frame_scale, self.brake_force, grip)
                 else:
                     reverse_accel = (
-                        self.accel * max(self._TRACTION_FLOOR, grip) * frame_scale
+                        self.accel
+                        * self.acceleration_factor
+                        * max(self._TRACTION_FLOOR, grip)
+                        * frame_scale
                     )
                     if abs(self.speed) > 10:
                         reverse_accel /= 3.0
@@ -2724,6 +3725,14 @@ class Car:
             # 2. Steering.
             left_pressed = keys[pygame.K_a] or keys[pygame.K_LEFT]
             right_pressed = keys[pygame.K_d] or keys[pygame.K_RIGHT]
+            if left_pressed != right_pressed:
+                self.turn_signal_side = -1 if left_pressed else 1
+                self.turn_signal_clear_timer = 0.0
+            elif self.turn_signal_side:
+                self.turn_signal_clear_timer += frame_scale
+                if self.turn_signal_clear_timer >= 30.0:
+                    self.turn_signal_side = 0
+                    self.turn_signal_clear_timer = 0.0
             self._update_steering(
                 left_pressed,
                 right_pressed,
@@ -2732,6 +3741,16 @@ class Car:
                 handbrake_pressed and abs(self.speed) > 0.5,
             )
         active_handbrake = handbrake_pressed and abs(self.speed) > 0.5
+        if not active and self.turn_signal_side:
+            self.turn_signal_clear_timer += frame_scale
+            if self.turn_signal_clear_timer >= 30.0:
+                self.turn_signal_side = 0
+                self.turn_signal_clear_timer = 0.0
+        self.collision_sparks[:] = [
+            [position + velocity * frame_scale, velocity, lifetime - frame_scale]
+            for position, velocity, lifetime in self.collision_sparks
+            if lifetime > frame_scale
+        ]
 
         # 3. Movement and collision. Momentum is split into a longitudinal
         # part (chasing engine speed) and a lateral part (bleeding off with
@@ -2766,6 +3785,7 @@ class Car:
             lateral_grip = (
                 0.42 if current_kmh > 30.0 else 0.65
             ) * surface_grip * self.handling
+        lateral_grip *= self.tire_grip
         if self.is_drifting:
             lateral_grip *= self.handling
 
@@ -2787,13 +3807,21 @@ class Car:
 
         # Smoke keeps updating even while the car is stationary.
         self.update_smoke_particles(frame_scale)
+        self.skid_marks = [
+            (*mark[:4], mark[4] + frame_scale)
+            for mark in self.skid_marks
+            if len(mark) > 4 and mark[4] + frame_scale < 900.0
+        ]
         if self.health < self.max_health * 0.5:
             spawn_chance = 2 if self.health < self.max_health * 0.2 else 10
             if random.random() < min(1.0, frame_scale / spawn_chance):
                 self.create_smoke_particle()
 
-        if traffic.can_move_to(self, next_pos, npc_cars, col_mask):
+        if traffic.can_move_to(
+            self, next_pos, npc_cars, col_mask, pedestrians=pedestrians
+        ):
             self.pos = next_pos
+            self._collision_entity = None
             # Tire tracks.
             if (self.is_braking and abs(self.speed) > 2.0) or self.is_drifting:
                 off_l = pygame.Vector2(0, 16).rotate(-self.angle + 180)
@@ -2802,10 +3830,14 @@ class Car:
                 p1_l, p1_r = (old_pos - back_axle) + off_l, (old_pos - back_axle) + off_r
                 p2_l, p2_r = (self.pos - back_axle) + off_l, (self.pos - back_axle) + off_r
                 self.skid_marks.append((p1_l, p2_l, p1_r, p2_r))
-                if len(self.skid_marks) > 60:
+                self.skid_marks[-1] = (*self.skid_marks[-1], 0.0)
+                if len(self.skid_marks) > 280:
                     self.skid_marks.pop(0)
         else:
-            self._resolve_collision(velocity, forward, npc_cars, col_mask)
+            self._resolve_collision(
+                velocity, forward, npc_cars, col_mask, pedestrians=pedestrians,
+                frame_scale=frame_scale,
+            )
 
     def create_smoke_particle(self):
         """Create one smoke particle at the center of the car."""
@@ -2821,18 +3853,20 @@ class Car:
             random.uniform(1.0, 2.5),  # 4: upward velocity
             random.randint(40, 70)  # 5: lifetime
         ]
-        self.smoke_particles.append(particle)
+        if len(self.smoke_particles) < 120:
+            self.smoke_particles.append(particle)
+
     def update_smoke_particles(self, frame_scale=1.0):
         """Update all existing smoke particles."""
-        for p in self.smoke_particles[:]:
+        alive = []
+        for p in self.smoke_particles:
             p[1] -= p[4] * frame_scale  # Move the particle upward by changing y.
             p[2] += 0.3 * frame_scale  # Increase the radius as the particle expands.
             p[3] -= 3 * frame_scale  # Reduce opacity (alpha).
             p[5] -= frame_scale  # Decrease the remaining lifetime.
-
-            # Remove particles when they fade out or expire.
-            if p[3] <= 0 or p[5] <= 0:
-                self.smoke_particles.remove(p)
+            if p[3] > 0 and p[5] > 0:
+                alive.append(p)
+        self.smoke_particles[:] = alive
 
     def draw_headlights(self, screen, offset_x, offset_y, col_mask=None):
         self.draw_headlight_beams(screen, offset_x, offset_y, col_mask)
@@ -2867,7 +3901,13 @@ class Car:
         forward = pygame.Vector2(1, 0).rotate(-self.angle + 180)
         side = pygame.Vector2(-forward.y, forward.x)
         front_center = center + forward * 43
-        for lamp_center in (front_center + side * 13, front_center - side * 13):
+        for index, lamp_center in enumerate(
+            (front_center + side * 13, front_center - side * 13)
+        ):
+            if self.damage_zones["front"] < 45.0 and (
+                pygame.time.get_ticks() // 130 + index
+            ) % 2:
+                continue
             pygame.draw.circle(
                 screen,
                 (255, 250, 190),
@@ -2886,21 +3926,65 @@ class Car:
         if lights_on:
             self.draw_headlight_beams(screen, offset_x, offset_y, col_mask)
 
-        for p1l, p2l, p1r, p2r in self.skid_marks:
-            pygame.draw.line(screen, (45, 45, 45), (p1l.x + offset_x, p1l.y + offset_y),
+        for mark in self.skid_marks:
+            p1l, p2l, p1r, p2r = mark[:4]
+            age = mark[4] if len(mark) > 4 else 0.0
+            shade = max(10, int(45 * (1.0 - age / 900.0)))
+            pygame.draw.line(screen, (shade, shade, shade), (p1l.x + offset_x, p1l.y + offset_y),
                              (p2l.x + offset_x, p2l.y + offset_y), 5)
-            pygame.draw.line(screen, (45, 45, 45), (p1r.x + offset_x, p1r.y + offset_y),
+            pygame.draw.line(screen, (shade, shade, shade), (p1r.x + offset_x, p1r.y + offset_y),
                              (p2r.x + offset_x, p2r.y + offset_y), 5)
 
         # Use the same cached rotated sprite that the collision mask is built
         # from, so the visible car and its collision silhouette stay identical.
         rotated, _collision_image_key = traffic._car_image(self)
+        if self.damage_visual_stage:
+            cache_key = (self.damage_visual_stage, int(self.angle) % 360, id(rotated))
+            damaged = self._damaged_image_cache.get(cache_key)
+            if damaged is None:
+                damaged = rotated.copy()
+                zone = min(self.damage_zones, key=self.damage_zones.get)
+                damage_direction = {
+                    "front": forward,
+                    "rear": -forward,
+                    "left": side,
+                    "right": -side,
+                }[zone]
+                damage_direction = damage_direction.rotate(self.angle)
+                center_point = pygame.Vector2(damaged.get_rect().center)
+                edge = center_point + damage_direction * min(24.0, 9.0 + self.damage_visual_stage * 3)
+                pygame.draw.circle(
+                    damaged,
+                    (35, 29, 28),
+                    (round(edge.x), round(edge.y)),
+                    4 + self.damage_visual_stage,
+                )
+                pygame.draw.line(
+                    damaged,
+                    (80, 72, 66),
+                    (round(edge.x - damage_direction.y * 8), round(edge.y + damage_direction.x * 8)),
+                    (round(edge.x + damage_direction.y * 8), round(edge.y - damage_direction.x * 8)),
+                    2,
+                )
+                pygame.draw.line(
+                    damaged,
+                    (105, 91, 82),
+                    (round(edge.x - damage_direction.y * 11), round(edge.y + damage_direction.x * 11)),
+                    (round(edge.x - damage_direction.y * 4), round(edge.y + damage_direction.x * 4)),
+                    1,
+                )
+                self._damaged_image_cache[cache_key] = damaged
+            rotated = damaged
         rect = rotated.get_rect(center=center)
 
         screen.blit(rotated, rect)
         if lights_on:
             self.draw_headlight_lamps(screen, offset_x, offset_y)
-        rear_light_color = (255, 0, 0) if self.is_braking else (125, 18, 12)
+        rear_light_color = (
+            (245, 245, 245) if self.speed < -0.1
+            else (255, 0, 0) if self.is_braking
+            else (125, 18, 12)
+        )
         rear_light_radius = 7 if self.is_braking else 3
         rear_center = center - forward * 39
         for lamp_center in (rear_center + side * 13, rear_center - side * 13):
@@ -2909,6 +3993,46 @@ class Car:
                 rear_light_color,
                 (round(lamp_center.x), round(lamp_center.y)),
                 rear_light_radius,
+            )
+        if self.is_broken and abs(self.speed) < 0.1 and (
+            pygame.time.get_ticks() // 350
+        ) % 2:
+            for lamp_center in (rear_center + side * 13, rear_center - side * 13):
+                pygame.draw.circle(
+                    screen, (255, 150, 25),
+                    (round(lamp_center.x), round(lamp_center.y)), 4,
+                )
+        signal_on = (pygame.time.get_ticks() // 250) % 2 == 0
+        hazards = self.health <= self.max_health * 0.25
+        if signal_on and (hazards or self.turn_signal_side):
+            sides = (-1, 1) if hazards else (self.turn_signal_side,)
+            for signal_side in sides:
+                side_offset = side * (signal_side * 13)
+                for lamp_center in (
+                    center + forward * 39 + side_offset,
+                    rear_center + side_offset,
+                ):
+                    pygame.draw.circle(
+                        screen, (255, 155, 25),
+                        (round(lamp_center.x), round(lamp_center.y)), 4,
+                    )
+        if self.is_police and signal_on:
+            roof = center + side * 4
+            pygame.draw.circle(
+                screen, (255, 45, 35),
+                (round(roof.x - side.x * 5), round(roof.y - side.y * 5)), 3,
+            )
+            pygame.draw.circle(
+                screen, (40, 100, 255),
+                (round(roof.x + side.x * 5), round(roof.y + side.y * 5)), 3,
+            )
+        for position, _velocity, lifetime in self.collision_sparks:
+            alpha_ratio = min(1.0, lifetime / 16.0)
+            spark_color = (255, int(145 + 90 * alpha_ratio), 65)
+            spark_pos = pygame.Vector2(position.x + offset_x, position.y + offset_y)
+            pygame.draw.line(
+                screen, spark_color,
+                spark_pos, spark_pos - _velocity * 2.5, 2,
             )
 
     def draw_speedometer(self, screen):
@@ -4873,30 +5997,60 @@ def handle_surface_footsteps(keys, in_car, game_state, pos, col_mask, sounds, ch
         channel.play(target_sound)
 
 
-def update_combat_system(frame_scale, fleeing_drivers, hostile_officers, npc_cars, projectiles,
-                          atom, car, in_car, col_mask, wanted, honor_and_respect,
-                          shot_sound=None):
+def update_combat_system(
+    frame_scale, fleeing_drivers, hostile_officers, npc_cars, projectiles,
+    atom, car, in_car, col_mask, wanted, honor_and_respect,
+    shot_sound=None, vehicle_obstacles=(), shot_noise=None, witnesses=(),
+):
     """Update all combat-related entities and handle projectile collisions."""
     for driver in fleeing_drivers:
-        driver.update(col_mask, frame_scale)
-    fleeing_drivers[:] = [driver for driver in fleeing_drivers if driver.is_alive]
+        driver.update(col_mask, frame_scale, vehicle_obstacles)
+    fleeing_drivers[:] = [
+        driver for driver in fleeing_drivers
+        if driver.is_alive or driver.death_timer > 0.0
+    ]
 
+    player_position = car.pos if in_car else atom.pos
     for officer in hostile_officers:
-        officer.update(frame_scale)
+        officer.update(
+            frame_scale,
+            player_position,
+            col_mask,
+            pursue=bool(wanted.level),
+            vehicles=vehicle_obstacles,
+        )
     for npc in npc_cars:
         if getattr(npc, "is_police", False):
             npc.fire_cooldown = max(0.0, npc.fire_cooldown - frame_scale)
 
-    police_nearby = any(
+    police_visible = any(
         getattr(npc, "is_police", False)
         and getattr(npc, "is_alive", True)
-        and npc.pos.distance_to(atom.pos) < 900
+        and npc.pos.distance_to(player_position) < 1200
+        and _has_clear_line_of_sight(player_position, npc.pos, col_mask)
         for npc in npc_cars
-    ) or any(officer.pos.distance_to(atom.pos) < 900 for officer in hostile_officers)
-    wanted.update(frame_scale, nearby_police=police_nearby)
+    ) or any(
+        officer.pos.distance_to(player_position) < 1200
+        and _has_clear_line_of_sight(player_position, officer.pos, col_mask)
+        for officer in hostile_officers
+    )
+    if shot_noise is not None:
+        noise_position, noise_radius = shot_noise
+        noise_position = pygame.Vector2(noise_position)
+        heard_by_witness = any(
+            getattr(witness, "is_alive", True)
+            and getattr(witness, "pos", None) is not None
+            and witness.pos.distance_to(noise_position) <= noise_radius
+            for witness in (*npc_cars, *hostile_officers, *witnesses)
+        )
+        if heard_by_witness:
+            wanted.raise_level(3, reason="shooting")
+    if in_car:
+        wanted.report_speeding(abs(car.speed) * 8.0, witnessed=police_visible)
+    wanted.update(frame_scale, visible_police=police_visible)
 
     if wanted.level:
-        target_position = car.pos if in_car else atom.pos
+        target_position = player_position
         for police in npc_cars:
             if (
                 not getattr(police, "is_police", False)
@@ -4956,16 +6110,15 @@ def update_combat_system(frame_scale, fleeing_drivers, hostile_officers, npc_car
                 hit_position = pygame.Vector2(hit_car.pos)
                 hit_police = getattr(hit_car, "is_police", False)
                 hit_car.take_damage(projectile.damage)
+                wanted.raise_level(3, reason="assault")
                 if not hit_car.is_alive:
                     if hit_police:
                         hostile_officers.append(
                             HostileOfficer(hit_position + pygame.Vector2(35, 0))
                         )
-                        wanted.raise_level(2, fine=1200, reason="damage")
                         honor_and_respect.change(honor=-12, respect=-7)
                     else:
                         fleeing_drivers.append(FleeingDriver(hit_position, atom.pos))
-                        wanted.raise_level(1, fine=600, reason="damage")
                         honor_and_respect.change(honor=-10, respect=-6)
                 continue
 
@@ -4978,8 +6131,11 @@ def update_combat_system(frame_scale, fleeing_drivers, hostile_officers, npc_car
                 None,
             )
             if hit_officer is not None:
-                hit_officer.take_damage(projectile.damage)
-                wanted.raise_level(1, fine=900, reason="assault")
+                hit_officer.take_damage(
+                    projectile.damage,
+                    impact_vector=projectile.position - old_position,
+                )
+                wanted.raise_level(3, reason="assault")
                 continue
 
             hit_driver = next(
@@ -4991,9 +6147,12 @@ def update_combat_system(frame_scale, fleeing_drivers, hostile_officers, npc_car
                 None,
             )
             if hit_driver is not None:
-                hit_driver.take_damage(projectile.damage)
+                hit_driver.take_damage(
+                    projectile.damage,
+                    impact_vector=projectile.position - old_position,
+                )
                 honor_and_respect.change(honor=-25, respect=-20)
-                wanted.raise_level(2, fine=700, reason="assault")
+                wanted.raise_level(3, reason="assault")
                 continue
         elif in_car:
             if car.pos.distance_squared_to(projectile.position) < 42**2:
@@ -5051,6 +6210,7 @@ def build_game_state_data(game_state, atom, atom_h, car, weapons, wanted,
         "reserve_ammo_by_weapon": dict(weapons.reserve_ammo_by_weapon),
         "weapon": weapons.selected,
         "carried_firearms": list(getattr(weapons, "carried_firearms", [])),
+        "weapon_pickups": sorted(getattr(weapons, "weapon_pickups", set())),
         "carried_knife": bool(getattr(weapons, "carried_knife", False)),
         "home_storage": list(getattr(weapons, "home_storage", [])),
         "car_storage": dict(getattr(weapons, "car_storage", {})),
@@ -5601,8 +6761,11 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
     npc_cars = traffic.init_traffic(_constants.NPC_TRAFFIC_LIMIT)
     traffic_respawn_timer = 0.0
     fleeing_drivers: list[FleeingDriver] = []
+    ambient_pedestrians: list[AmbientPedestrian] = []
     hostile_officers: list[HostileOfficer] = []
     projectiles: list[Projectile] = []
+    blood_decals: list[BloodDecal] = []
+    blood_decal_layer = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
     map_scale = 4.0
     current_world_width = int(WORLD_WIDTH * map_scale)
     current_world_height = int(WORLD_HEIGHT * map_scale)
@@ -5610,6 +6773,13 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         screen.get_size(),
         (current_world_width, current_world_height),
     )
+
+    def draw_blood_decals():
+        blood_decal_layer.fill((0, 0, 0, 0))
+        for decal in blood_decals:
+            decal.draw(blood_decal_layer, off_x, off_y)
+        screen.blit(blood_decal_layer, (0, 0))
+
     resources = load_game_resources(
         screen.get_size(),
         (current_world_width, current_world_height),
@@ -5647,10 +6817,12 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             home_storage=game_save.get("home_storage", []),
             car_storage=game_save.get("car_storage", {}),
             carrying_out=game_save.get("carrying_out", []),
+            weapon_pickups=game_save.get("weapon_pickups", []),
         )
         if game_save
         else WeaponWheel.new_game()
     )
+    weapons.bind_reload_audio(game_audio)
 
     # Story/quest framework foundation (no content registered by default).
     story_runtime = None
@@ -5833,7 +7005,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             "bribe_no_money": "Not enough money for a bribe ({cost} ₭)",
             "bribe_none": "Nothing to pay",
             "weapon_hint": "Mouse: move while armed | Left Shift: sprint | LMB: fire | R: reload",
-            "none": "Unarmed", "pistol": "Mathew 37", "shotgun": "Svityaz 111", "rifle": "Goida G-2", "knife": "Knife", "empty_slot": "Empty",
+            "none": "Unarmed", "pistol": "Mathew 37", "uzi": "Узі", "shotgun": "Svityaz 111", "rifle": "Goida G-10", "machinegun": "Borzik MK2", "knife": "Knife", "empty_slot": "Empty",
             "steal_hint": "[F] Steal vehicle",
             "gps_distance": "Distance: {distance}", "gps_set": "Left-click: set destination",
             "gps_clear": "Right-click/Backspace: clear destination", "gps_gunshop": "G: mark gun shop", "gps_house": "H: mark home",
@@ -5862,7 +7034,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             "bribe_no_money": "Не вистачає грошей на хабар ({cost} ₭)",
             "bribe_none": "Немає що сплачувати",
             "weapon_hint": "Миша: рух зі зброєю | Лівий Shift: біг | ЛКМ: стріляти | R: перезарядити",
-            "none": "Без зброї", "pistol": "Mathew 37", "shotgun": "Svityaz 111", "rifle": "Goida G-2", "knife": "Ніж", "empty_slot": "Порожньо",
+            "none": "Без зброї", "pistol": "Mathew 37", "uzi": "Узі", "shotgun": "Svityaz 111", "rifle": "Goida G-10", "machinegun": "Borzik MK2", "knife": "Ніж", "empty_slot": "Порожньо",
             "steal_hint": "[F] Викрасти авто",
             "gps_distance": "Відстань: {distance}", "gps_set": "ЛКМ: поставити точку",
             "gps_clear": "ПКМ/Backspace: прибрати точку", "gps_gunshop": "G: позначити збройовий магазин", "gps_house": "H: позначити дім",
@@ -5997,6 +7169,21 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             "full_ammo": 'Full',
             "ammo_word": 'ammo',
             "no_owned_weapons": 'No owned firearms',
+            "gunshop_buy": "Buy",
+            "gunshop_purchased": "Purchased",
+            "gunshop_owned": "Owned",
+            "gunshop_ammo": "Buy ammo",
+            "gunshop_max_ammo": "Max. reserve",
+            "gunshop_install": "Install",
+            "gunshop_installed": "Installed",
+            "gunshop_home_pickup": "Home pickup",
+            "gunshop_storage_full": "Storage full",
+            "gunshop_extended_magazine": "Extended magazine (+35%)",
+            "gunshop_quick_extractor": "Quick extractor",
+            "gunshop_silencer": "Silencer",
+            "gunshop_collimator": "Collimator sight",
+            "gunshop_compensator": "Tactical grip / compensator",
+            "gunshop_reinforced_barrel": "Reinforced barrel (+20% damage)",
             "nightstand": 'Nightstand',
             "open_nightstand": 'Open nightstand',
             "trunk": 'Trunk',
@@ -6025,6 +7212,21 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             "full_ammo": 'Повно',
             "ammo_word": 'патронів',
             "no_owned_weapons": 'Немає наявної вогнепальної зброї',
+            "gunshop_buy": "Купити",
+            "gunshop_purchased": "Куплено",
+            "gunshop_owned": "Є у власності",
+            "gunshop_ammo": "Купити патрони",
+            "gunshop_max_ammo": "Макс. боєзапас",
+            "gunshop_install": "Встановити",
+            "gunshop_installed": "Встановлено",
+            "gunshop_home_pickup": "Знайдіть удома",
+            "gunshop_storage_full": "Сховище заповнене",
+            "gunshop_extended_magazine": "Збільшений магазин (+35%)",
+            "gunshop_quick_extractor": "Швидкий екстрактор",
+            "gunshop_silencer": "Глушник",
+            "gunshop_collimator": "Коліматорний приціл",
+            "gunshop_compensator": "Тактичне руків'я / компенсатор",
+            "gunshop_reinforced_barrel": "Посилений ствол (+20% шкоди)",
             "nightstand": 'Тумбочка',
             "open_nightstand": 'Відкрити тумбочку',
             "trunk": 'Багажник',
@@ -6053,6 +7255,21 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             "full_ammo": 'Полно',
             "ammo_word": 'патронов',
             "no_owned_weapons": 'Нет имеющегося огнестрельного оружия',
+            "gunshop_buy": "Купить",
+            "gunshop_purchased": "Куплено",
+            "gunshop_owned": "В наличии",
+            "gunshop_ammo": "Купить патроны",
+            "gunshop_max_ammo": "Макс. боезапас",
+            "gunshop_install": "Установить",
+            "gunshop_installed": "Установлено",
+            "gunshop_home_pickup": "Найти дома",
+            "gunshop_storage_full": "Хранилище заполнено",
+            "gunshop_extended_magazine": "Увеличенный магазин (+35%)",
+            "gunshop_quick_extractor": "Быстрый экстрактор",
+            "gunshop_silencer": "Глушитель",
+            "gunshop_collimator": "Коллиматорный прицел",
+            "gunshop_compensator": "Тактическая рукоятка / компенсатор",
+            "gunshop_reinforced_barrel": "Усиленный ствол (+20% урона)",
             "nightstand": 'Тумбочка',
             "open_nightstand": 'Открыть тумбочку',
             "trunk": 'Багажник',
@@ -6081,6 +7298,21 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             "full_ammo": 'Lleno',
             "ammo_word": 'munición',
             "no_owned_weapons": 'No tienes armas de fuego',
+            "gunshop_buy": "Comprar",
+            "gunshop_purchased": "Comprado",
+            "gunshop_owned": "En propiedad",
+            "gunshop_ammo": "Comprar munición",
+            "gunshop_max_ammo": "Munición máxima",
+            "gunshop_install": "Instalar",
+            "gunshop_installed": "Instalado",
+            "gunshop_home_pickup": "Recoger en casa",
+            "gunshop_storage_full": "Almacén lleno",
+            "gunshop_extended_magazine": "Cargador ampliado (+35%)",
+            "gunshop_quick_extractor": "Extractor rápido",
+            "gunshop_silencer": "Silenciador",
+            "gunshop_collimator": "Mira colimadora",
+            "gunshop_compensator": "Empuñadura táctica / compensador",
+            "gunshop_reinforced_barrel": "Cañón reforzado (+20% daño)",
             "nightstand": 'Mesita de noche',
             "open_nightstand": 'Abrir mesita de noche',
             "trunk": 'Maletero',
@@ -6109,6 +7341,21 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             "full_ammo": 'Voll',
             "ammo_word": 'Munition',
             "no_owned_weapons": 'Keine eigenen Schusswaffen',
+            "gunshop_buy": "Kaufen",
+            "gunshop_purchased": "Gekauft",
+            "gunshop_owned": "Im Besitz",
+            "gunshop_ammo": "Munition kaufen",
+            "gunshop_max_ammo": "Max. Munition",
+            "gunshop_install": "Installieren",
+            "gunshop_installed": "Installiert",
+            "gunshop_home_pickup": "Zu Hause abholen",
+            "gunshop_storage_full": "Lager voll",
+            "gunshop_extended_magazine": "Vergrößertes Magazin (+35%)",
+            "gunshop_quick_extractor": "Schnelllader",
+            "gunshop_silencer": "Schalldämpfer",
+            "gunshop_collimator": "Kollimatorvisier",
+            "gunshop_compensator": "Taktischer Griff / Kompensator",
+            "gunshop_reinforced_barrel": "Verstärkter Lauf (+20% Schaden)",
             "nightstand": 'Nachttisch',
             "open_nightstand": 'Nachttisch öffnen',
             "trunk": 'Kofferraum',
@@ -6137,6 +7384,21 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             "full_ammo": 'Plein',
             "ammo_word": 'munitions',
             "no_owned_weapons": 'Aucune arme à feu possédée',
+            "gunshop_buy": "Acheter",
+            "gunshop_purchased": "Acheté",
+            "gunshop_owned": "Possédé",
+            "gunshop_ammo": "Acheter des munitions",
+            "gunshop_max_ammo": "Réserve max.",
+            "gunshop_install": "Installer",
+            "gunshop_installed": "Installé",
+            "gunshop_home_pickup": "À récupérer à la maison",
+            "gunshop_storage_full": "Stockage plein",
+            "gunshop_extended_magazine": "Chargeur agrandi (+35 %)",
+            "gunshop_quick_extractor": "Extracteur rapide",
+            "gunshop_silencer": "Silencieux",
+            "gunshop_collimator": "Viseur à collimateur",
+            "gunshop_compensator": "Poignée tactique / compensateur",
+            "gunshop_reinforced_barrel": "Canon renforcé (+20 % dégâts)",
             "nightstand": 'Table de chevet',
             "open_nightstand": 'Ouvrir la table de chevet',
             "trunk": 'Coffre',
@@ -6200,13 +7462,15 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         stolen_police = npc.is_police
         forward = pygame.Vector2(1, 0).rotate(stolen_angle + 180)
         driver_position = stolen_position - forward * 35
-        if stolen_police:
-            hostile_officers.append(HostileOfficer(stolen_position + forward * 40))
-            wanted.raise_level(3, fine=1500, reason="theft")
+        witnessed_theft = _has_witness(
+            stolen_position, npc_cars,
+            (*fleeing_drivers, *hostile_officers, *ambient_pedestrians), col_mask
+        )
+        if witnessed_theft:
+            wanted.raise_level(1, reason="theft")
             honor_and_respect.change(honor=-15, respect=-8)
-        else:
+        if not stolen_police:
             fleeing_drivers.append(FleeingDriver(driver_position, atom.pos))
-            wanted.raise_level(1, fine=800, reason="theft")
             honor_and_respect.change(honor=-8, respect=-5)
 
         # Only the singled-out NPC is retired.  Its sprite is replaced by the
@@ -6214,9 +7478,22 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         npc.is_alive = False
         npc.death_timer = 0.0
         npc.current_speed = npc.speed = 0.0
+        npc.stuck_timer = 0.0
+        npc.horn_pause_timer = 0.0
+        npc.is_stopped_by_police = False
+        npc.is_arrested = False
+        npc.arrest_timer = 0.0
+        npc.just_hit = False
+        npc.collision_recoil = 0.0
+        if hasattr(npc, "target_car"):
+            npc.target_car = None
+            npc.state = "patrol"
+        if hasattr(npc, "driver_state"):
+            npc.driver_state = None
         replacement = Car(stolen_position.x, stolen_position.y)
         replacement.angle = stolen_angle
         replacement.vehicle_class = "stolen-police" if stolen_police else "stolen-sedan"
+        replacement.apply_vehicle_profile(replacement.vehicle_class)
         replacement.is_police = stolen_police
         replacement.image = (
             traffic.get_police_car_image()
@@ -6224,12 +7501,15 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             else traffic.get_traffic_car_image()
         )
         replacement.max_speed = 13.0 if stolen_police else 11.5
+        replacement.base_max_speed = replacement.max_speed
         replacement.handling = 0.7 if stolen_police else 0.62
         replacement.engine_upgrade = 0
         replacement.wheel_upgrade = 0
         car = replacement
         in_car = True
         atom.pos.update(car.pos)
+        if not witnessed_theft:
+            wanted.mark_vehicle_switch()
 
     def reload_weapon():
         weapons.reload(game_audio)
@@ -6237,7 +7517,14 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
     def update_combat(frame_scale):
         update_combat_system(frame_scale, fleeing_drivers, hostile_officers, npc_cars,
                                     projectiles, atom, car, in_car, col_mask, wanted,
-                                    honor_and_respect, game_audio.weapon_sounds.get("shot"))
+                                    honor_and_respect,
+                                    game_audio.weapon_sounds.get("shot"),
+                                    vehicle_obstacles=[
+                                        *collision_obstacles(npc_cars, parked_cars, car),
+                                        car,
+                                    ],
+                                    shot_noise=weapons.consume_shot_noise(),
+                                    witnesses=ambient_pedestrians)
 
     def save_sleep_game():
         if tutorial_mode:
@@ -6325,6 +7612,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                 npc.draw(screen, off_x, off_y)
             for driver in fleeing_drivers:
                 driver.draw(screen, off_x, off_y)
+            for pedestrian in ambient_pedestrians:
+                pedestrian.draw(screen, off_x, off_y)
             for officer in hostile_officers:
                 officer.draw(screen, off_x, off_y)
             for projectile in projectiles:
@@ -6344,6 +7633,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             weather.draw(screen)
 
         frame_renderer.submit(RenderLayer.BACKGROUND, draw_city_background)
+        frame_renderer.submit(RenderLayer.DECALS, draw_blood_decals)
         frame_renderer.submit(RenderLayer.WORLD, draw_city_world)
         frame_renderer.submit(RenderLayer.LIGHTING, draw_city_lighting)
         frame_renderer.render(
@@ -6633,37 +7923,185 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
 
     def _gunshop_buy_ammo_menu():
         nonlocal money, total_spent
-        price_per_pack = {"pistol": 120, "shotgun": 220, "rifle": 350}
-        pack_size = {"pistol": 7, "shotgun": 5, "rifle": 30}
+        price_per_pack = {
+            "pistol": 120, "uzi": 180, "shotgun": 220,
+            "rifle": 350, "machinegun": 550,
+        }
+        pack_size = {
+            "pistol": 7, "uzi": 30, "shotgun": 5,
+            "rifle": 30, "machinegun": 50,
+        }
+        mod_titles = {
+            "extended_magazine": "gunshop_extended_magazine",
+            "quick_extractor": "gunshop_quick_extractor",
+            "silencer": "gunshop_silencer",
+            "collimator": "gunshop_collimator",
+            "compensator": "gunshop_compensator",
+            "reinforced_barrel": "gunshop_reinforced_barrel",
+        }
+        shop_weapons = ("pistol", "shotgun", "rifle", "machinegun", "uzi")
         clock_menu = pygame.time.Clock()
         sel = 0
+        selected_weapon = None
+
+        def display_name(wtype):
+            return WeaponWheel.WEAPON_DISPLAY_NAMES[wtype]
+
+        def build_options(labels):
+            nonlocal selected_weapon
+            if selected_weapon is None:
+                options = []
+                for wtype in shop_weapons:
+                    owned = weapons.has_owned_firearm(wtype)
+                    if owned:
+                        status = labels.get("gunshop_owned", "Owned")
+                        action = "select"
+                        price = 0
+                    elif wtype == "uzi":
+                        status = labels.get(
+                            "gunshop_home_pickup", "Find at home"
+                        )
+                        action = "select"
+                        price = 0
+                    else:
+                        status = f"{labels.get('gunshop_buy', 'Buy')}: {WeaponWheel.WEAPON_PRICES[wtype]} ₭"
+                        action = "select"
+                        price = 0
+                    options.append((
+                        action, wtype, None, price, 0,
+                        f"{display_name(wtype)} — {status}",
+                    ))
+                options.append(("back", None, None, 0, 0, labels.get("back", "Back")))
+                return options
+
+            wtype = selected_weapon
+            name = display_name(wtype)
+            owned = weapons.has_owned_firearm(wtype)
+            options = []
+            if owned:
+                options.append((
+                    "noop", wtype, None, 0, 0,
+                    f"{name}: {labels.get('gunshop_purchased', 'Purchased')}",
+                ))
+                reserve = weapons.reserve_ammo_by_weapon.get(wtype, 0)
+                max_reserve = WeaponWheel.WEAPON_STATS[wtype]["reserve_max"]
+                amount = min(pack_size[wtype], max(0, max_reserve - reserve))
+                ammo_label = labels.get("gunshop_ammo", "Buy ammo")
+                if amount <= 0:
+                    ammo_text = (
+                        f"{name}: {labels.get('gunshop_max_ammo', 'Max. ammo')} "
+                        f"({reserve}/{max_reserve})"
+                    )
+                else:
+                    ammo_text = (
+                        f"{ammo_label} — {name}: +{amount} "
+                        f"({reserve}/{max_reserve}) · {price_per_pack[wtype]} ₭"
+                    )
+                options.append((
+                    "ammo", wtype, None, price_per_pack[wtype], amount,
+                    ammo_text,
+                ))
+                item = weapons.item_locations(wtype)[0]
+                installed = set(item.get("mods", ()))
+                upgrades = (
+                    "quick_extractor" if wtype == "shotgun"
+                    else "extended_magazine",
+                    "silencer",
+                    "collimator",
+                    "compensator",
+                    "reinforced_barrel",
+                )
+                for mod in upgrades:
+                    title = labels.get(mod_titles[mod], mod.replace("_", " ").title())
+                    price = WeaponWheel.MOD_PRICES[mod]
+                    if mod in installed:
+                        text = f"{title}: {labels.get('gunshop_installed', 'Installed')}"
+                        action = "noop"
+                    else:
+                        text = (
+                            f"{labels.get('gunshop_install', 'Install')} "
+                            f"{title} · {price} ₭"
+                        )
+                        action = "mod"
+                    options.append((action, wtype, mod, price, 0, text))
+            else:
+                price = WeaponWheel.WEAPON_PRICES[wtype]
+                if wtype == "uzi":
+                    text = f"{name}: {labels.get('gunshop_home_pickup', 'Find at home')}"
+                    action = "noop"
+                elif len(weapons.home_storage) >= 7 and not _can_take_to_carried(
+                    {"type": wtype}
+                ):
+                    text = labels.get("gunshop_storage_full", "Storage full")
+                    action = "noop"
+                else:
+                    text = (
+                        f"{labels.get('gunshop_buy', 'Buy')} {name} · {price} ₭"
+                    )
+                    action = "buy"
+                options.append((action, wtype, None, price, 0, text))
+            options.append((
+                "back", None, None, 0, 0, labels.get("back", "Back")
+            ))
+            return options
+
+        def activate(option):
+            nonlocal money, total_spent, selected_weapon
+            action, wtype, mod, price, amount, _text = option
+            if action == "back":
+                selected_weapon = None
+                return
+            if action == "select":
+                selected_weapon = wtype
+                return
+            if action == "buy" and money >= price:
+                stats = WeaponWheel.WEAPON_STATS[wtype]
+                item = {
+                    "type": wtype,
+                    "ammo": stats["mag_size"],
+                    "reserve": 0,
+                    "mods": [],
+                }
+                if _can_take_to_carried(item):
+                    weapons.carried_firearms.append(item)
+                elif len(weapons.home_storage) < 7:
+                    weapons.home_storage.append(item)
+                else:
+                    return
+                weapons.ammo_by_weapon[wtype] = item["ammo"]
+                weapons.reserve_ammo_by_weapon[wtype] = 0
+                money -= price
+                total_spent += price
+                if tutorial:
+                    tutorial["visited_gunshop"] = True
+            elif action == "ammo" and amount > 0 and money >= price:
+                money -= price
+                total_spent += price
+                weapons.update_weapon_reserve(
+                    wtype,
+                    weapons.reserve_ammo_by_weapon.get(wtype, 0) + amount,
+                )
+                if tutorial:
+                    tutorial["bought_ammo"] = True
+                    tutorial["visited_gunshop"] = True
+            elif action == "mod" and money >= price:
+                if weapons.install_mod(wtype, mod):
+                    money -= price
+                    total_spent += price
+
         while True:
             gt_lang = languages[settings['lang_idx']]
             labels = translations.get(gt_lang, translations["English"])
-            owned = _owned_firearm_types()
-            options = []
-            for wtype in owned:
-                stats = WeaponWheel.WEAPON_STATS[wtype]
-                current_reserve = weapons.reserve_ammo_by_weapon.get(wtype, 0)
-                max_res = stats["reserve_max"]
-                price = price_per_pack.get(wtype, 150)
-                amount = min(pack_size.get(wtype, stats["mag_size"]), max_res - current_reserve)
-                name = labels.get(wtype, wtype.title())
-                if amount <= 0:
-                    text = f"{name}: {labels.get('full_ammo','Full')} ({current_reserve}/{max_res})"
-                else:
-                    text = f"{name}: +{amount} {labels.get('ammo_word','ammo')} - {price} ₭ ({current_reserve}/{max_res})"
-                options.append((wtype, price, amount, text))
-            if not options:
-                options.append((None, 0, 0, labels.get("no_owned_weapons", "No owned firearms")))
-            options.append((None, 0, 0, labels.get("back", "Back")))
+            options = build_options(labels)
+            sel = min(sel, len(options) - 1)
             screen.fill((18, 12, 10))
             title = game_font.render(labels.get("gunshop_title", "Gun Shop"), True, (238, 164, 47))
             screen.blit(title, (40, 30))
             money_txt = small_font.render(f"{money} ₭", True, (255,255,255))
             screen.blit(money_txt, (40, 90))
             rects = []
-            for i, (_, _, _, text) in enumerate(options):
+            for i, option in enumerate(options):
+                text = option[-1]
                 color = (212, 91, 18) if i == sel else (255,255,255)
                 rendered = small_font.render(text, True, color)
                 r = rendered.get_rect(topleft=(50, 140 + i*60))
@@ -6681,45 +8119,18 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     elif event.key == pygame.K_DOWN:
                         sel = (sel + 1) % len(options)
                     elif keyboard.matches(event, pygame.K_e) or event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
-                        wtype, price, amount, _ = options[sel]
-                        if wtype is None:
+                        if options[sel][0] == "back" and selected_weapon is None:
                             return "BACK"
-                        if amount > 0 and money >= price:
-                            money -= price
-                            total_spent += price
-                            weapons.reserve_ammo_by_weapon[wtype] = min(
-                                WeaponWheel.WEAPON_STATS[wtype]["reserve_max"],
-                                weapons.reserve_ammo_by_weapon.get(wtype, 0) + amount,
-                            )
-                            for item in weapons.carried_firearms:
-                                if item.get("type") == wtype:
-                                    item["reserve"] = weapons.reserve_ammo_by_weapon[wtype]
-                            if tutorial:
-                                tutorial["bought_ammo"] = True
-                                tutorial["visited_gunshop"] = True
-                            if weapons.selected == wtype:
-                                weapons._sync_selected_counts()
+                        activate(options[sel])
+                        sel = 0
                 elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                     for i, r in enumerate(rects):
                         if r.collidepoint(event.pos):
                             sel = i
-                            wtype, price, amount, _ = options[sel]
-                            if wtype is None:
+                            if options[sel][0] == "back" and selected_weapon is None:
                                 return "BACK"
-                            if amount > 0 and money >= price:
-                                money -= price
-                                total_spent += price
-                                if tutorial:
-                                    tutorial["bought_ammo"] = True
-                                weapons.reserve_ammo_by_weapon[wtype] = min(
-                                    WeaponWheel.WEAPON_STATS[wtype]["reserve_max"],
-                                    weapons.reserve_ammo_by_weapon.get(wtype, 0) + amount,
-                                )
-                                for item in weapons.carried_firearms:
-                                    if item.get("type") == wtype:
-                                        item["reserve"] = weapons.reserve_ammo_by_weapon[wtype]
-                                if weapons.selected == wtype:
-                                    weapons._sync_selected_counts()
+                            activate(options[sel])
+                            sel = 0
             clock_menu.tick(FPS)
 
     def _weapon_item_label(item, labels):
@@ -6735,24 +8146,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         return f"{name} ({mag}/{res})"
 
     def _can_take_to_carried(item):
-        if not item:
-            return False
-        wtype = item.get("type")
-        if wtype == "knife":
-            return not weapons.carried_knife
-        if wtype not in WeaponWheel.FIREARM_TYPES:
-            return False
-        if len(weapons.carried_firearms) >= 2:
-            return False
-        handed = WeaponWheel.WEAPON_STATS[wtype]["handedness"]
-        # limit: max 1 one-handed, 1 two-handed (and total 2 firearms)
-        one = sum(1 for i in weapons.carried_firearms if WeaponWheel.WEAPON_STATS[i["type"]]["handedness"] == "one_handed")
-        two = sum(1 for i in weapons.carried_firearms if WeaponWheel.WEAPON_STATS[i["type"]]["handedness"] == "two_handed")
-        if handed == "one_handed" and one >= 1:
-            return False
-        if handed == "two_handed" and two >= 1:
-            return False
-        return True
+        return weapons.can_take_to_carried(item)
 
     def _car_trunk_point(vehicle):
         # rear of car in world coords
@@ -7528,7 +8922,20 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                         keyboard.matches(event, pygame.K_t)
                         or getattr(event, "unicode", "").lower() in ("t", "т")
                     )
-                    if pressed_e and atom_h.pos.distance_to(HOUSE_FRIDGE_POS) < HOUSE_FRIDGE_RADIUS:
+                    uzi_position = pygame.Vector2(_constants.HOUSE_UZI_POS)
+                    if (
+                        pressed_e
+                        and "uzi" not in weapons.weapon_pickups
+                        and atom_h.pos.distance_to(uzi_position)
+                        < _constants.HOUSE_UZI_RADIUS
+                    ):
+                        if not weapons.collect_uzi():
+                            wanted_notice = _interaction_text(
+                                current_lang_name, "gunshop_storage_full"
+                            )
+                            wanted_notice_until = time.perf_counter() + 2.5
+                            continue
+                    elif pressed_e and atom_h.pos.distance_to(HOUSE_FRIDGE_POS) < HOUSE_FRIDGE_RADIUS:
                         fridge_menu_open = True
                     elif pressed_e and atom_h.pos.distance_to(HOUSE_NIGHTSTAND_POS) < HOUSE_NIGHTSTAND_RADIUS:
                         res = _nightstand_menu()
@@ -7581,13 +8988,17 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                         [*npc_cars, *hostile_officers, *fleeing_drivers],
                     )
                     if hit is not None:
-                        hit.is_alive = False
-                        is_police = getattr(hit, "is_police", False)
-                        wanted.raise_level(
-                            2 if is_police else 1,
-                            fine=1200 if is_police else 600,
-                            reason="assault",
-                        )
+                        if (
+                            getattr(hit, "is_pedestrian", False)
+                            and hasattr(hit, "take_damage")
+                        ):
+                            hit.take_damage(
+                                getattr(hit, "health", 100.0),
+                                impact_vector=pygame.Vector2(hit.pos) - atom.pos,
+                            )
+                        else:
+                            hit.is_alive = False
+                        wanted.raise_level(3, reason="assault")
                         honor_and_respect.change(honor=-20, respect=-15)
                 else:
                     projectiles.extend(weapons.fire(atom.pos, target_position, game_audio))
@@ -7674,12 +9085,40 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
 
         if game_state == "CITY" and not scene_transition.active:
             target = car if in_car else atom
+            traffic_obstacles = collision_obstacles(npc_cars, parked_cars, car)
+            pedestrian_vehicles = [*traffic_obstacles, car]
+            _maintain_ambient_pedestrians(
+                ambient_pedestrians, target.pos, col_mask
+            )
+            for pedestrian in ambient_pedestrians:
+                pedestrian.update(
+                    col_mask, frame_scale, pedestrian_vehicles
+                )
 
             # Update all traffic and pass the collision mask.
             # 1. Update traffic and police.
+            _assign_police_pursuit(
+                npc_cars, target, wanted.level, wanted.fines,
+                col_mask=col_mask, frame_scale=frame_scale,
+            )
             for npc in npc_cars:
                 # Pass the arguments used by traffic.py.
-                npc.update(col_mask, car, npc_cars, traffic_state, frame_scale)
+                npc.update(
+                    col_mask, car, npc_cars, traffic_state, frame_scale,
+                    pedestrians=(
+                        *fleeing_drivers, *hostile_officers,
+                        *ambient_pedestrians,
+                    ),
+                )
+            _player_arrested_by_police(npc_cars, target, wanted, col_mask)
+            _despawn_stalled_traffic(
+                npc_cars,
+                camera,
+                screen.get_size(),
+                CITY_CAMERA_ZOOM,
+                target.pos,
+                frame_scale,
+            )
             traffic_respawn_timer += max(0.0, frame_scale) / 60.0
             if traffic_respawn_timer >= _constants.NPC_RESPAWN_SECONDS:
                 traffic_respawn_timer = 0.0
@@ -7703,6 +9142,11 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             traffic_obstacles = collision_obstacles(npc_cars, parked_cars, car)
             if in_car:
                 previous_car_pos = pygame.Vector2(car.pos)
+                pending_vehicle_contact = getattr(
+                    car, "_pending_vehicle_contact", None
+                )
+                if pending_vehicle_contact is not None:
+                    car._pending_vehicle_contact = None
                 car.update(
                     keys,
                     col_mask,
@@ -7711,15 +9155,18 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     frame_scale,
                     surface_map=world_bg,
                     weather_grip=weather.grip_multiplier,
+                    pedestrians=(
+                        *fleeing_drivers, *hostile_officers, *ambient_pedestrians
+                    ),
                 )
+                if pending_vehicle_contact is not None:
+                    car.just_hit = True
+                    car.collision_type = "vehicle"
+                    car.collision_entity = pending_vehicle_contact
+                    car.collision_fine_pending = True
                 atom.pos = pygame.Vector2(car.pos)
                 travelled = previous_car_pos.distance_to(car.pos)
-                if car.just_hit:
-                    distance_since_crash = 0.0
-                    current_drift_distance = 0.0
-                    # Property damage from a crash is recorded as a fine.
-                    wanted.add_fine(150, reason="damage")
-                else:
+                if not car.just_hit:
                     distance_since_crash += travelled
                     personal_records["distance_without_crash_m"] = max(
                         personal_records["distance_without_crash_m"],
@@ -7761,6 +9208,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     surface_map=world_bg,
                     weather_grip=weather.grip_multiplier,
                 )
+                car._pending_vehicle_contact = None
 
                 # Treasures and secrets.
                 if "guard" not in collected_treasures and atom.pos.distance_to(pygame.Vector2(8909, 1139)) < 60:
@@ -7782,6 +9230,14 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                         if car.repair_progress >= 180:  # Three seconds at 60 FPS.
                             car.health = car.max_health
                             car.is_broken = False
+                            car.damage_zones = {
+                                zone: 100.0 for zone in car.damage_zones
+                            }
+                            car.max_speed = car.base_max_speed
+                            car._damage_steer_bias = 0.0
+                            car.damage_visual_stage = 0
+                            car._damaged_image_cache.clear()
+                            car.smoke_particles.clear()
                             car.repair_progress = 0
                             money -= 50
                             total_spent += 50
@@ -7789,10 +9245,70 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     else:
                         car.repair_progress = 0
 
+            player_collision_ready = (
+                getattr(car, "_collision_damage_cooldown", 0.0) <= 0.0
+            )
+            vehicle_contacts = traffic.resolve_vehicle_contacts(
+                [*npc_cars, *parked_cars, car],
+                col_mask=col_mask,
+                frame_scale=frame_scale,
+            )
+            if in_car:
+                for first, second, impacted in vehicle_contacts:
+                    if impacted and car in (first, second) and player_collision_ready:
+                        car.collision_type = "vehicle"
+                        car.collision_entity = second if first is car else first
+                        car.collision_fine_pending = True
+                        player_collision_ready = False
+                atom.pos = pygame.Vector2(car.pos)
+                if car.just_hit:
+                    distance_since_crash = 0.0
+                    current_drift_distance = 0.0
+                    witnessed = False
+                    if (
+                        car.collision_fine_pending
+                        and car.collision_type == "vehicle"
+                    ):
+                        witnessed = _has_witness(
+                            car.pos,
+                            npc_cars,
+                            (
+                                *fleeing_drivers, *hostile_officers,
+                                *ambient_pedestrians,
+                            ),
+                            col_mask,
+                            exclude=car.collision_entity,
+                        )
+                    _apply_collision_penalty(wanted, car, witnessed=witnessed)
+                car._pending_vehicle_contact = None
+            else:
+                car._pending_vehicle_contact = None
+
             handle_surface_footsteps(keys, in_car, game_state, atom.pos, col_mask, step_sounds, foot_chan)
             handle_car_audio(car, in_car, car_sfx, engine_chan, crash_chan)
             update_combat(frame_scale)
+            pedestrians = (
+                *fleeing_drivers, *hostile_officers, *ambient_pedestrians
+            )
+            for pedestrian in pedestrians:
+                event = getattr(pedestrian, "blood_event", None)
+                if event is not None:
+                    position, impact_vector = event
+                    blood_decals.append(
+                        BloodDecal(
+                            position, impact_vector, source=pedestrian
+                        )
+                    )
+                    pedestrian.blood_event = None
+            blood_decals[:] = [
+                decal for decal in blood_decals if decal.update(frame_scale)
+            ][-150:]
             off_x, off_y = camera.follow(target.pos)
+            if in_car and car.camera_shake > 0.05:
+                shake = car.camera_shake
+                car.camera_shake = max(0.0, shake - 0.65 * frame_scale)
+                off_x += random.uniform(-shake, shake)
+                off_y += random.uniform(-shake, shake)
         elif game_state == "HOUSE" and not scene_transition.active:
             if not fridge_menu_open:
                 atom_h.update(keys, house_collision, frame_scale)
@@ -7850,6 +9366,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     npc.draw(screen, off_x, off_y)
                 for driver in fleeing_drivers:
                     driver.draw(screen, off_x, off_y)
+                for pedestrian in ambient_pedestrians:
+                    pedestrian.draw(screen, off_x, off_y)
                 for officer in hostile_officers:
                     officer.draw(screen, off_x, off_y)
                 for projectile in projectiles:
@@ -8010,6 +9528,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     screen.blit(status_surf, (plate.x + 14, plate.y + 8))
                     screen.blit(hint_surf, (plate.x + 14, plate.y + 12 + status_surf.get_height()))
             frame_renderer.submit(RenderLayer.BACKGROUND, draw_city_background)
+            frame_renderer.submit(RenderLayer.DECALS, draw_blood_decals)
             frame_renderer.submit(RenderLayer.WORLD, draw_city_world)
             frame_renderer.submit(RenderLayer.LIGHTING, draw_city_lighting)
             frame_renderer.submit(RenderLayer.UI, draw_city_ui)
@@ -8018,6 +9537,32 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                 draw_house_scene(
                     screen, house_visual, house_info, atom_h, small_font, t
                 )
+                if "uzi" not in weapons.weapon_pickups:
+                    cam_x, cam_y, _scaled = interior_camera(
+                        atom_h.pos,
+                        house_visual.get_size(),
+                        screen.get_size(),
+                        INTERIOR_CAMERA_ZOOM,
+                    )
+                    item_x = round(
+                        _constants.HOUSE_UZI_POS[0] * INTERIOR_CAMERA_ZOOM - cam_x
+                    )
+                    item_y = round(
+                        _constants.HOUSE_UZI_POS[1] * INTERIOR_CAMERA_ZOOM - cam_y
+                    )
+                    pygame.draw.rect(
+                        screen, (35, 40, 48),
+                        (item_x - 4, item_y - 15, 8, 30),
+                        border_radius=2,
+                    )
+                    pygame.draw.rect(
+                        screen, (75, 82, 91),
+                        (item_x - 2, item_y - 11, 4, 17),
+                    )
+                    pygame.draw.rect(
+                        screen, (28, 32, 38),
+                        (item_x + 2, item_y + 1, 5, 11),
+                    )
 
             def draw_house_ui():
                 draw_gta_minimap(
@@ -8045,6 +9590,12 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     return
                 if atom_h.pos.distance_to(HOUSE_FRIDGE_POS) < HOUSE_FRIDGE_RADIUS:
                     prompt = ("E", "fridge")
+                elif (
+                    "uzi" not in weapons.weapon_pickups
+                    and atom_h.pos.distance_to(_constants.HOUSE_UZI_POS)
+                    < _constants.HOUSE_UZI_RADIUS
+                ):
+                    prompt = ("E", "pick_up_uzi")
                 elif atom_h.pos.distance_to(HOUSE_NIGHTSTAND_POS) < HOUSE_NIGHTSTAND_RADIUS:
                     prompt = ("E", "open_nightstand")
                 elif is_at_sleep_spot(game_state, atom_h.pos):

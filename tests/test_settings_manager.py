@@ -108,14 +108,42 @@ class SettingsManagerTests(unittest.TestCase):
                 sm.save_game_save(self._valid_save_state(quests='bad'))
                 loaded = sm.load_game_save()
                 self.assertEqual(loaded['quests'], {})
-
                 sm.save_game_save(self._valid_save_state(quests=['bad']))
                 loaded = sm.load_game_save()
                 self.assertEqual(loaded['quests'], {})
-
                 sm.save_game_save(self._valid_save_state())
                 loaded = sm.load_game_save()
                 self.assertEqual(loaded['quests'], {})
+
+    def test_uzi_pickup_and_installed_weapon_mods_persist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game_path = Path(tmp) / 'game.json'
+            state = self._valid_save_state(
+                weapon='uzi',
+                weapon_pickups=['uzi', 'unknown'],
+                carried_firearms=[
+                    {
+                        'type': 'uzi',
+                        'ammo': 30,
+                        'reserve': 60,
+                        'mods': ['extended_magazine', 'silencer', 'invalid'],
+                    }
+                ],
+            )
+            with patch.object(sm, 'GAME_SAVE_PATH', game_path):
+                sm.save_game_save(state)
+                loaded = sm.load_game_save()
+
+        self.assertEqual(loaded['weapon_pickups'], ['uzi'])
+        self.assertEqual(
+            loaded['carried_firearms'],
+            [{
+                'type': 'uzi',
+                'ammo': 30,
+                'reserve': 60,
+                'mods': ['extended_magazine', 'silencer'],
+            }],
+        )
 
     def test_load_game_save_preserves_quests_payload(self):
         quests_payload = {
