@@ -5,8 +5,8 @@ import pygame
 
 from settings_manager import load_settings, load_statistics, save_settings
 
-VERSION = "0.9.1-beta.7"
-RELEASE_NAME = "Beta 7"
+VERSION = "9.0.0"
+RELEASE_NAME = "Release 9.0.0"
 APP_SETTINGS = load_settings()
 
 import constants

@@ -108,6 +108,108 @@ class CarPhysicsTests(unittest.TestCase):
         self.assertEqual(screen.get_at((100, 99))[:3], (255, 45, 35))
         self.assertEqual(screen.get_at((100, 91))[:3], (40, 100, 255))
 
+    def test_damaged_car_keeps_original_sprite_pixels_on_all_edges(self):
+        import traffic
+
+        image = pygame.Surface((96, 48), pygame.SRCALPHA)
+        pygame.draw.rect(image, (180, 90, 40, 255), (12, 8, 72, 32))
+        edge_pixels = {
+            "front": (12, 24),
+            "rear": (83, 24),
+            "left": (48, 8),
+            "right": (48, 39),
+        }
+        with patch("traffic._car_image", return_value=(image, ("test", 0))):
+            for zone, edge_pixel in edge_pixels.items():
+                with self.subTest(zone=zone):
+                    car = engine.Car(100, 100)
+                    car.damage_zones[zone] = 20.0
+                    car.damage_visual_stage = 4
+                    screen = pygame.Surface((200, 200), pygame.SRCALPHA)
+                    car.draw(screen, 0, 0)
+                    sprite_rect = image.get_rect(center=car.pos)
+                    screen_pixel = (
+                        sprite_rect.left + edge_pixel[0],
+                        sprite_rect.top + edge_pixel[1],
+                    )
+                    self.assertEqual(
+                        screen.get_at(screen_pixel), image.get_at(edge_pixel)
+                    )
+
+    def test_vehicle_profiles_and_mass_change_acceleration(self):
+        self.assertTrue(engine.Car.PHYSICS_PROFILES)
+        for profile in engine.Car.PHYSICS_PROFILES.values():
+            self.assertGreater(profile["mass"], 0)
+            self.assertIn(profile["drive_type"], ("FWD", "RWD", "AWD"))
+            self.assertIsInstance(profile["has_abs"], bool)
+
+        sport = engine.Car(0, 0)
+        heavy = engine.Car(0, 0)
+        heavy.apply_vehicle_profile("heavy")
+        for _ in range(60):
+            sport.update(_keys(w=True), None, True)
+            heavy.update(_keys(w=True), None, True)
+        self.assertGreater(sport.speed, heavy.speed)
+
+    def test_automatic_shift_cuts_torque_and_sets_engine_gear(self):
+        car = engine.Car(0, 0)
+        car.speed = 3.6
+        speed_before_shift = car.speed
+        car.update(_keys(w=True), None, True)
+        self.assertEqual(car.current_gear, 2)
+        self.assertGreater(car._gear_shift_timer, 0.0)
+        self.assertLessEqual(car.speed, speed_before_shift)
+
+    def test_suspension_pitch_tracks_acceleration_and_braking(self):
+        accelerating = engine.Car(0, 0)
+        braking = engine.Car(0, 0)
+        braking.speed = 8.0
+        braking.motion_velocity.update(-8.0, 0.0)
+        accelerating.update(_keys(w=True), None, True)
+        braking.update(_keys(s=True), None, True)
+        self.assertLess(accelerating.suspension_pitch, 0.0)
+        self.assertGreater(braking.suspension_pitch, 0.0)
+
+    def test_non_abs_braking_locks_wheels_and_emits_skids_and_smoke(self):
+        car = engine.Car(0, 0)
+        car.apply_vehicle_profile("heavy")
+        car.speed = 10.0
+        car.motion_velocity.update(-10.0, 0.0)
+        with patch("engine.random.random", return_value=0.0):
+            car.update(_keys(s=True), None, True)
+        self.assertTrue(car.wheels_locked)
+        self.assertTrue(car.skid_marks)
+        self.assertTrue(car.smoke_particles)
+
+    def test_awd_has_the_best_low_grip_launch(self):
+        launch_speeds = {}
+        for drive_type in ("FWD", "RWD", "AWD"):
+            car = engine.Car(0, 0)
+            car.drive_type = drive_type
+            car.mass = 1500.0
+            car.acceleration_factor = 1.0
+            car._accelerate_forward(1.0, traction=0.32)
+            launch_speeds[drive_type] = car.speed
+        self.assertGreater(launch_speeds["AWD"], launch_speeds["FWD"])
+        self.assertGreater(launch_speeds["FWD"], launch_speeds["RWD"])
+
+    def test_side_collision_creates_a_persistent_steering_pull(self):
+        car = engine.Car(0, 0)
+        car.speed = 5.0
+        car.motion_velocity.update(-5.0, 0.0)
+        car._damage_vehicle(pygame.Vector2(0.0, -5.0))
+        car.update(self.idle, None, True)
+        self.assertNotEqual(car._damage_steer_bias, 0.0)
+        self.assertNotEqual(car.angle, 0.0)
+
+    def test_front_impact_breaks_a_headlight_and_places_smoke_at_the_hood(self):
+        car = engine.Car(100, 100)
+        car._damage_vehicle(pygame.Vector2(-10.0, 0.0))
+        self.assertTrue(car.broken_headlights)
+        car.create_smoke_particle("front")
+        smoke = car.smoke_particles[-1]
+        self.assertLess(smoke[0], car.pos.x - 30.0)
+
     def test_turn_signals_clear_after_steering_and_low_health_enables_hazards(self):
         car = engine.Car(100, 100)
         car.update(_keys(a=True), None, True)
@@ -201,6 +303,51 @@ class CarPhysicsTests(unittest.TestCase):
         self.assertEqual(car.collision_type, "pedestrian")
         self.assertTrue(engine._apply_collision_penalty(wanted, car))
         self.assertEqual((wanted.level, wanted.fines), (3, 225))
+
+    def test_pair_collision_damage_has_a_point_seven_second_cooldown(self):
+        import traffic
+
+        car = engine.Car(100, 100)
+        police = traffic.TrafficCar("A", 777)
+        police.is_police = True
+        pair_key = tuple(sorted((id(car), id(police))))
+        getattr(traffic, "_vehicle_pair_damage_until", {}).pop(pair_key, None)
+        now = [10.0]
+        health_after_first = None
+
+        with patch("traffic.time.monotonic", side_effect=lambda: now[0]):
+            for elapsed in (0.0, 0.69, 0.71):
+                now[0] = 10.0 + elapsed
+                car.motion_velocity.update(-5.0, 0.0)
+                police.motion_velocity.update(0.0, 0.0)
+                traffic._apply_vehicle_impulse(
+                    car, police, pygame.Vector2(1, 0), frame_scale=1.0
+                )
+                if health_after_first is None:
+                    health_after_first = car.health
+                elif elapsed < 0.7:
+                    self.assertEqual(car.health, health_after_first)
+                else:
+                    self.assertLess(car.health, health_after_first)
+
+    def test_rear_and_police_collision_damage_are_reduced(self):
+        import traffic
+        from types import SimpleNamespace
+
+        front = engine.Car(0, 0)
+        rear = engine.Car(0, 0)
+        police_hit = engine.Car(0, 0)
+        front._damage_vehicle(pygame.Vector2(-10, 0))
+        rear._damage_vehicle(pygame.Vector2(10, 0))
+        police_hit._damage_vehicle(
+            pygame.Vector2(-10, 0), SimpleNamespace(mass=1950, is_police=True)
+        )
+
+        front_damage = front.max_health - front.health
+        rear_damage = rear.max_health - rear.health
+        police_damage = police_hit.max_health - police_hit.health
+        self.assertLessEqual(rear_damage, front_damage * 0.5)
+        self.assertLessEqual(police_damage, front_damage * 0.5)
 
     def test_unwitnessed_vehicle_collision_has_no_administrative_fine(self):
         from types import SimpleNamespace

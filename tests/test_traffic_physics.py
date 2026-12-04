@@ -118,6 +118,8 @@ class TrafficPhysicsTests(unittest.TestCase):
         civilian.motion_velocity.update(6.0, 0.0)
         civilian.current_speed = civilian.speed = 6.0
         initial_speed = civilian.current_speed
+        initial_civilian_pos = pygame.Vector2(civilian.pos)
+        initial_police_pos = pygame.Vector2(police.pos)
 
         contacts = traffic.resolve_vehicle_contacts(
             [civilian, police], self.clear_mask, frame_scale=1.0
@@ -127,10 +129,34 @@ class TrafficPhysicsTests(unittest.TestCase):
         self.assertTrue(contacts[0][2])
         self.assertNotEqual(civilian.current_speed, initial_speed)
         self.assertGreater(police.current_speed, 0.0)
+        self.assertLessEqual(civilian.pos.distance_to(initial_civilian_pos), 32.0)
+        self.assertLessEqual(police.pos.distance_to(initial_police_pos), 32.0)
+        for _ in range(5):
+            if not traffic._rotated_car_rect(
+                civilian, civilian.pos
+            ).colliderect(traffic._rotated_car_rect(police, police.pos)):
+                break
+            traffic.resolve_vehicle_contacts(
+                [civilian, police], self.clear_mask, frame_scale=1.0
+            )
         self.assertFalse(
             traffic._rotated_car_rect(civilian, civilian.pos).colliderect(
                 traffic._rotated_car_rect(police, police.pos)
             )
+        )
+
+    def test_police_chase_movement_is_bounded_when_frame_time_spikes(self):
+        police = self._make_car(
+            pos=(2000, 2000), police=True, max_kmh=123.0
+        )
+        police.current_speed = police.speed = police.max_speed
+        police.motion_velocity = traffic._forward(police.angle) * police.max_speed
+        start = pygame.Vector2(police.pos)
+
+        police.update(self.clear_mask, None, [], "RED", frame_scale=60.0)
+
+        self.assertLessEqual(
+            police.pos.distance_to(start), police.max_speed + 1.0
         )
 
     def test_pedestrian_route_checks_walls_and_vehicle_silhouettes(self):

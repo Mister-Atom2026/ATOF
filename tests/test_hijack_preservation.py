@@ -164,6 +164,27 @@ class HijackPreservationTests(unittest.TestCase):
         state["wanted"].raise_level.assert_called_once()
         self.assertEqual(state["wanted"].raise_level.call_args.args[0], 1)
 
+    def test_civilian_hijack_keeps_traffic_texture_for_rendering(self):
+        npc = _traffic_car(600, 700)
+        state = _hijack_state(npc)
+
+        self.hijack(state)
+
+        replacement = state["car"]
+        expected = traffic.get_traffic_car_image()
+        rendered, _key = traffic._car_image(replacement)
+        self.assertEqual(
+            pygame.image.tobytes(replacement.original_image, "RGBA"),
+            pygame.image.tobytes(expected, "RGBA"),
+        )
+        self.assertEqual(
+            pygame.image.tobytes(rendered, "RGBA"),
+            pygame.image.tobytes(
+                pygame.transform.rotate(expected, int(replacement.angle) % 360),
+                "RGBA",
+            ),
+        )
+
     def test_only_offscreen_stalled_traffic_is_despawned(self):
         camera = engine.Camera2D((100, 100), (10000, 10000))
         focus = pygame.Vector2(5000, 5000)

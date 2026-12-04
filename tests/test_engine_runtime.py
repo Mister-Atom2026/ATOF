@@ -28,6 +28,54 @@ class EngineRuntimeTests(unittest.TestCase):
             pygame.image.tobytes(car.original_image, "RGBA"),
         )
 
+    def test_safe_spawns_match_first_entry_points(self):
+        raw_house = engine.load_image("ch_home/hkm.png")
+        house_collision = pygame.transform.scale(
+            raw_house, (raw_house.get_width() * 3, raw_house.get_height() * 3)
+        )
+        house_spawn = engine._safe_house_spawn(house_collision, engine.HOUSE_ENTRY_SPOT)
+        self.assertIsNotNone(house_spawn)
+        self.assertEqual(tuple(house_spawn), engine.HOUSE_ENTRY_SPOT)
+
+        city_collision = engine.load_image("world/vyshneve_collision.png")
+        city_spawn = engine._safe_city_spawn(city_collision, engine.CITY_START_POSITION)
+        self.assertIsNotNone(city_spawn)
+        self.assertEqual(tuple(city_spawn), engine.CITY_START_POSITION)
+
+    def test_garage_models_resolve_to_their_own_preview_textures(self):
+        engine._GARAGE_VEHICLE_IMAGE_CACHE.clear()
+        sport = engine._garage_vehicle_image("sport")
+        civilian = engine._garage_vehicle_image("stolen-sedan")
+        police = engine._garage_vehicle_image("stolen-police")
+
+        self.assertEqual(
+            [sport.get_size(), civilian.get_size(), police.get_size()],
+            [(96, 48), (96, 39), (96, 39)],
+        )
+        self.assertEqual(len({id(sport), id(civilian), id(police)}), 3)
+        self.assertEqual(
+            engine._garage_vehicle_name({"vehicle_class": "stolen-sedan"}),
+            "NTK-2107 Classic (Zhiguli)",
+        )
+
+    def test_garage_navigation_maps_arrows_and_wasd_to_actions(self):
+        keyboard = SimpleNamespace(matches=lambda event, key: event.key == key)
+        key_actions = {
+            pygame.K_LEFT: "previous_vehicle",
+            pygame.K_a: "previous_vehicle",
+            pygame.K_RIGHT: "next_vehicle",
+            pygame.K_d: "next_vehicle",
+            pygame.K_UP: "engine_upgrade",
+            pygame.K_w: "engine_upgrade",
+            pygame.K_DOWN: "wheel_upgrade",
+            pygame.K_s: "wheel_upgrade",
+        }
+
+        for key, action in key_actions.items():
+            with self.subTest(key=key):
+                event = SimpleNamespace(key=key)
+                self.assertEqual(engine._garage_key_action(event, keyboard), action)
+
     def test_new_game_starts_with_only_a_full_mathew_37_magazine(self):
         weapons = engine.WeaponWheel.new_game()
 
@@ -127,12 +175,41 @@ class EngineRuntimeTests(unittest.TestCase):
         self.assertEqual(weapons.reload_end_time, 12.375)
         reload_sound.play.assert_called_once_with()
 
-    def test_reload_audio_binding_uses_each_weapon_wav_length(self):
+    def test_load_game_audio_uses_requested_reload_files(self):
+        expected_files = {
+            "pistol_reload": "uzi_reload.wav",
+            "uzi_reload": "squarebun-m4a1-reload-sound-316890.mp3",
+            "shotgun_reload": "freesound_community-shot-reload-sfx-36524.mp3",
+            "rifle_reload": "freesound_community-gunreload_9-92134.mp3",
+            "machinegun_reload": "borzik_mk2_reload.wav",
+            "shotgun_quick_reload": "svityaz111_quick_reload.wav",
+        }
+        def fake_sound(path):
+            sound = Mock()
+            sound.filename = Path(path).name
+            return sound
+
+        with (
+            patch("engine.pygame.mixer.Sound", side_effect=fake_sound),
+            patch("engine.pygame.mixer.Channel", return_value=Mock()),
+        ):
+            audio = engine.load_game_audio()
+
+        self.assertEqual(
+            {
+                key: sound.filename
+                for key, sound in audio.weapon_sounds.items()
+                if key.endswith("reload")
+            },
+            expected_files,
+        )
+
+    def test_reload_audio_binding_uses_each_weapon_sound_length(self):
         sound_files = {
-            "pistol_reload": "mathew37_reload.wav",
-            "uzi_reload": "uzi_reload.wav",
-            "shotgun_reload": "svityaz111_reload.wav",
-            "rifle_reload": "goida_g10_reload.wav",
+            "pistol_reload": "uzi_reload.wav",
+            "uzi_reload": "squarebun-m4a1-reload-sound-316890.mp3",
+            "shotgun_reload": "freesound_community-shot-reload-sfx-36524.mp3",
+            "rifle_reload": "freesound_community-gunreload_9-92134.mp3",
             "machinegun_reload": "borzik_mk2_reload.wav",
             "shotgun_quick_reload": "svityaz111_quick_reload.wav",
         }
@@ -169,6 +246,26 @@ class EngineRuntimeTests(unittest.TestCase):
         self.assertEqual(
             weapons.quick_shotgun_reload_time,
             sounds["shotgun_quick_reload"].get_length(),
+        )
+
+    def test_reload_audio_binding_uses_constant_fallback_without_mixer_length(self):
+        expected = engine._constants.WEAPON_RELOAD_TIME_FALLBACKS["pistol"]
+        original_time = engine.WeaponWheel.WEAPON_STATS["pistol"]["reload_time"]
+        self.addCleanup(
+            lambda: engine.WeaponWheel.WEAPON_STATS["pistol"].update(
+                reload_time=original_time
+            )
+        )
+        broken_sound = Mock()
+        broken_sound.get_length.side_effect = pygame.error("mixer unavailable")
+        weapons = engine.WeaponWheel.new_game()
+
+        weapons.bind_reload_audio(
+            SimpleNamespace(weapon_sounds={"pistol_reload": broken_sound})
+        )
+
+        self.assertEqual(
+            engine.WeaponWheel.WEAPON_STATS["pistol"]["reload_time"], expected
         )
 
     def test_camera_follow_and_coordinate_conversion(self):

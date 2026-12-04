@@ -85,6 +85,7 @@ class GameRadio:
         monotonic_clock=None,
         allow_playback=True,
         in_game=False,
+        in_vehicle=True,
         audio_settings: dict | None = None,
         asset_root: Path | None = None,
     ):
@@ -92,6 +93,7 @@ class GameRadio:
         self.monotonic_clock = monotonic_clock or time.monotonic
         self._allow_playback = bool(allow_playback)
         self._in_game = bool(in_game)
+        self._in_vehicle = bool(in_vehicle)
         self.audio_settings = audio_settings
         self.asset_root = asset_root or ASSET_ROOT
         self.started_at = self.monotonic_clock()
@@ -106,6 +108,20 @@ class GameRadio:
     def allow_playback(self) -> bool:
         return self._allow_playback
 
+    @property
+    def radio_enabled(self) -> bool:
+        return self.is_on
+
+    @radio_enabled.setter
+    def radio_enabled(self, enabled: bool) -> None:
+        if not enabled:
+            self.turn_off()
+            return
+        if self._in_vehicle:
+            self.silent_mode = False
+            self.is_on = True
+            self._play_live_track(force=True)
+
     @allow_playback.setter
     def allow_playback(self, value: bool) -> None:
         self._allow_playback = bool(value)
@@ -118,11 +134,16 @@ class GameRadio:
 
     @property
     def _playback_permitted(self) -> bool:
-        # Radio now plays in-game as well; only the explicit flag can mute it.
-        return bool(self.allow_playback)
+        return bool(self.allow_playback and self._in_vehicle)
 
     def set_in_game(self, in_game: bool) -> None:
         self._in_game = bool(in_game)
+
+    def set_in_vehicle(self, in_vehicle: bool) -> None:
+        in_vehicle = bool(in_vehicle)
+        if self._in_vehicle and not in_vehicle:
+            self.radio_enabled = False
+        self._in_vehicle = in_vehicle
 
     @property
     def station_name(self) -> str:
@@ -191,6 +212,8 @@ class GameRadio:
             self.is_playing = False
 
     def toggle(self) -> None:
+        if not self._in_vehicle:
+            return
         if self.silent_mode:
             self.silent_mode = False
             self.is_on = True
@@ -215,23 +238,18 @@ class GameRadio:
 
     def pause_for_exit(self) -> None:
         """Stop audio when leaving the car, keeping station and live position."""
-        if self._playback_permitted:
-            try:
-                pygame.mixer.music.stop()
-            except Exception:
-                pass
-        self.is_playing = False
-        self._loaded_track = None
-        self._paused_for_game = True
+        self.set_in_vehicle(False)
 
     def resume(self) -> None:
-        if not self._paused_for_game:
+        if not self._paused_for_game or not self._in_vehicle:
             return
         self._paused_for_game = False
         if self.is_on:
             self._play_live_track(force=True)
 
     def cycle_station(self, direction: int) -> None:
+        if not self._in_vehicle:
+            return
         position = 0 if self.silent_mode else self.station_index + 1
         position = (position + direction) % (len(RADIO_STATIONS) + 1)
         self.silent_mode = position == 0
@@ -245,9 +263,24 @@ class GameRadio:
         else:
             self._stop_audio_only()
 
-    def update(self) -> None:
+    def update(self, in_car: bool | None = None) -> None:
+        if in_car is not None:
+            self.set_in_vehicle(in_car)
+        if not self._in_vehicle:
+            return
         if self.is_on and not self._paused_for_game:
             self._play_live_track()
+
+    def turn_off(self) -> None:
+        if self.allow_playback:
+            try:
+                pygame.mixer.music.stop()
+            except Exception:
+                pass
+        self.is_playing = False
+        self.is_on = False
+        self._loaded_track = None
+        self._paused_for_game = False
 
     def stop(self) -> None:
         self._stop_audio_only()

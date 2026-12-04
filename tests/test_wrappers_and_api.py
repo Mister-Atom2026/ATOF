@@ -40,6 +40,19 @@ class EngineAPITests(unittest.TestCase):
         atom.pos.update(500, 500)
         self.assertFalse(engine.handle_car_logic(atom, car, False))
         self.assertFalse(engine.handle_car_logic(atom, car, True))
+        self.assertGreater(atom.pos.distance_to(car.pos), 45.0)
+
+    def test_car_exit_uses_the_clear_side_when_the_near_side_is_blocked(self):
+        atom = engine.Player(100, 100)
+        car = engine.Car(100, 100)
+        collision = pygame.Surface((300, 300))
+        collision.fill((255, 255, 255))
+        pygame.draw.rect(collision, (255, 0, 0), (0, 0, 300, 80))
+
+        self.assertFalse(
+            engine.handle_car_logic(atom, car, True, col_mask=collision)
+        )
+        self.assertGreater(atom.pos.y, car.pos.y)
 
     def test_check_house_exit_false_on_wrong_color(self):
         info = pygame.Surface((10, 10))

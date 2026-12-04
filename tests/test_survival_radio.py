@@ -189,7 +189,7 @@ class SurvivalAndRadioTests(unittest.TestCase):
 
         self.assertEqual(radio.track_name, "rooms for music.")
 
-    def test_radio_stops_when_leaving_car_and_resumes_on_return(self):
+    def test_radio_stays_off_outside_car_and_can_be_reenabled_on_return(self):
         radio = engine.GameRadio(
             {}, monotonic_clock=lambda: 0.0, allow_playback=True, in_game=True
         )
@@ -205,11 +205,36 @@ class SurvivalAndRadioTests(unittest.TestCase):
             radio.pause_for_exit()
             stop.assert_called_once_with()
             self.assertFalse(radio.is_playing)
-            self.assertTrue(radio.is_on)
-            radio.update()
+            self.assertFalse(radio.is_on)
+            self.assertFalse(radio.radio_enabled)
+            radio.update(in_car=False)
             play.assert_called_once()
-            radio.resume()
+            radio.set_in_vehicle(True)
+            radio.toggle()
             self.assertTrue(radio.is_playing)
+
+    def test_radio_cannot_start_or_change_station_outside_car(self):
+        radio = engine.GameRadio(
+            {}, monotonic_clock=lambda: 0.0, allow_playback=True, in_game=True
+        )
+        music = pygame.mixer.music
+        with (
+            patch.object(music, "load") as load,
+            patch.object(music, "play") as play,
+            patch.object(music, "stop") as stop,
+        ):
+            radio.set_in_vehicle(False)
+            radio.toggle()
+            station = radio.station_index
+            radio.cycle_station(1)
+            radio.update(in_car=False)
+
+        self.assertFalse(radio.is_on)
+        self.assertFalse(radio.radio_enabled)
+        self.assertEqual(radio.station_index, station)
+        load.assert_not_called()
+        play.assert_not_called()
+        stop.assert_called_once_with()
 
     def test_engine_radio_accepts_in_game_construction(self):
         radio = engine.GameRadio(

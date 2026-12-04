@@ -9,9 +9,11 @@ depends only on pygame vectors so it can be exercised head-less in tests.
 import math
 import os
 import random
+import time
 from typing import Optional
 
 import pygame
+import constants as _constants
 
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -22,6 +24,9 @@ base_traffic_img: Optional[pygame.Surface] = None
 base_police_img: Optional[pygame.Surface] = None
 beep_sound: Optional[pygame.mixer.Sound] = None
 _npc_volume = 1.0
+_vehicle_pair_damage_until: dict[tuple[int, int], float] = {}
+_PAIR_DAMAGE_COOLDOWN_SECONDS = 0.7
+_PAIR_DAMAGE_COOLDOWN_FRAMES = _PAIR_DAMAGE_COOLDOWN_SECONDS * 60.0
 
 # The player HUD renders ``speed * 8`` as km/h, so use the same scale for the
 # NPC speed limits.  Keeping one conversion factor makes traffic speeds
@@ -146,22 +151,32 @@ def _resolve_grip(car, weather_grip=None, traffic_state=None):
     return _clamp(grip, MIN_GRIP, 1.0)
 
 
-def _accel_rate(speed, grip):
+def _accel_rate(speed, grip, car=None):
     kmh = _speed_to_kmh(speed)
     for limit, rate in _ACCEL_BANDS:
         if kmh < limit:
             break
     traction = 0.30 + 0.70 * grip
-    return _kmh_to_speed(rate) * traction
+    mass = max(500.0, float(getattr(car, "mass", 1700.0)))
+    mass_factor = max(0.72, min(1.16, (1700.0 / mass) ** 0.38))
+    traction_factor = float(getattr(car, "acceleration_factor", 1.0))
+    if getattr(car, "drive_type", None) == "AWD":
+        traction = min(1.0, traction * 1.12)
+    elif getattr(car, "drive_type", None) == "RWD":
+        traction *= 0.94
+    return _kmh_to_speed(rate) * traction * mass_factor * traction_factor
 
 
-def _brake_rate(speed, grip, emergency=False):
+def _brake_rate(speed, grip, emergency=False, car=None):
     rate = _EMERGENCY_BRAKE_KMH_PER_FRAME if emergency else _BRAKE_KMH_PER_FRAME
     traction = 0.35 + 0.65 * grip
-    return _kmh_to_speed(rate) * traction
+    mass = max(500.0, float(getattr(car, "mass", 1700.0)))
+    mass_factor = max(0.68, min(1.15, (1700.0 / mass) ** 0.24))
+    brake_factor = float(getattr(car, "braking_factor", 1.0))
+    return _kmh_to_speed(rate) * traction * mass_factor * brake_factor
 
 
-def _control_speed(current, target, grip, frame_scale, emergency=False):
+def _control_speed(current, target, grip, frame_scale, emergency=False, car=None):
     """Smoothly accelerate/brake ``current`` toward ``target``.
 
     ``frame_scale`` is the number of simulated frames for this tick (the game
@@ -170,8 +185,8 @@ def _control_speed(current, target, grip, frame_scale, emergency=False):
     """
     target = max(0.0, float(target))
     if current < target:
-        return min(target, current + _accel_rate(current, grip) * frame_scale)
-    rate = _brake_rate(current, grip, emergency)
+        return min(target, current + _accel_rate(current, grip, car) * frame_scale)
+    rate = _brake_rate(current, grip, emergency, car)
     return max(target, current - rate * frame_scale)
 
 
@@ -491,27 +506,38 @@ def _apply_vehicle_impulse(first, second, normal, frame_scale=1.0):
     )
     impact_speed = -relative_normal_speed
     if impact_speed > 1.5:
-        for car in (first, second):
-            cooldown = getattr(car, "_collision_damage_cooldown", 0.0)
-            if cooldown > 0.0:
-                continue
-            car._collision_damage_cooldown = 12.0
-            other = second if car is first else first
-            if hasattr(car, "collision_fine_pending"):
-                car.collision_type = "vehicle"
-                car.collision_entity = other
-                car.collision_fine_pending = True
-                car._pending_vehicle_contact = other
-                car.just_hit = True
-            impact_vector = (
-                -normal if car is first else normal
-            ) * impact_speed
-            if hasattr(car, "_damage_vehicle"):
-                car._damage_vehicle(impact_vector, other)
-            elif hasattr(car, "register_collision"):
-                car.register_collision(
-                    impact_speed, frame_scale, apply_recoil=False
+        now = time.monotonic()
+        expired_pairs = [
+            pair for pair, deadline in _vehicle_pair_damage_until.items()
+            if deadline <= now
+        ]
+        for pair in expired_pairs:
+            del _vehicle_pair_damage_until[pair]
+        pair_key = tuple(sorted((id(first), id(second))))
+        if _vehicle_pair_damage_until.get(pair_key, 0.0) <= now:
+            _vehicle_pair_damage_until[pair_key] = (
+                now + _PAIR_DAMAGE_COOLDOWN_SECONDS
+            )
+            for car, other in ((first, second), (second, first)):
+                car._collision_damage_cooldown = max(
+                    getattr(car, "_collision_damage_cooldown", 0.0),
+                    _PAIR_DAMAGE_COOLDOWN_FRAMES,
                 )
+                if hasattr(car, "collision_fine_pending"):
+                    car.collision_type = "vehicle"
+                    car.collision_entity = other
+                    car.collision_fine_pending = True
+                    car._pending_vehicle_contact = other
+                    car.just_hit = True
+                impact_vector = (
+                    -normal if car is first else normal
+                ) * impact_speed
+                if hasattr(car, "_damage_vehicle"):
+                    car._damage_vehicle(impact_vector, other)
+                elif hasattr(car, "register_collision"):
+                    car.register_collision(
+                        impact_speed, frame_scale, apply_recoil=False
+                    )
     return True
 
 
@@ -558,6 +584,11 @@ def resolve_vehicle_contacts(cars, col_mask=None, frame_scale=1.0):
                 if first_mask.overlap(second_mask, candidate_offset) is None:
                     overlap_depth = float(distance)
                     break
+
+            if getattr(first, "is_police", False) or getattr(
+                second, "is_police", False
+            ):
+                overlap_depth = min(overlap_depth, 44.0)
 
             first_inverse = 1.0 / max(700.0, float(getattr(first, "mass", 1500.0)))
             second_inverse = 1.0 / max(700.0, float(getattr(second, "mass", 1500.0)))
@@ -806,10 +837,16 @@ class TrafficCar:
         self.siren_active = False
         self.player_target = False
         self.vehicle_class = "sedan"
+        profile = _constants.VEHICLE_CONFIGS[self.vehicle_class]
         self.is_alive = True
         self.health = 300.0
         self.max_health = 300.0
-        self.mass = 1700.0
+        self.mass = profile["mass"]
+        self.drive_type = profile["drive_type"]
+        self.has_abs = profile["has_abs"]
+        self.acceleration_factor = profile["acceleration"]
+        self.braking_factor = profile["braking"]
+        self.tire_grip = profile["tire_grip"]
         self.motion_velocity = pygame.Vector2()
         self.lateral_friction = 0.075
         self.turn_signal_side = 0
@@ -1068,7 +1105,9 @@ class TrafficCar:
                 available_distance = max(0.0, vehicle_gap - safety_buffer)
             else:
                 available_distance = max(0.0, sensor_min_gap - 15.0)
-            braking_rate = _brake_rate(self.current_speed, grip, emergency=True)
+            braking_rate = _brake_rate(
+                self.current_speed, grip, emergency=True, car=self
+            )
             target_speed = min(
                 target_speed,
                 math.sqrt(2.0 * braking_rate * available_distance),
@@ -1097,7 +1136,7 @@ class TrafficCar:
 
         normal_stop_distance = (
             self.current_speed * self.current_speed
-            / max(2.0 * _brake_rate(self.current_speed, grip), 1e-6)
+            / max(2.0 * _brake_rate(self.current_speed, grip, car=self), 1e-6)
         )
         emergency = (
             (wall_clear < 30.0 and _speed_to_kmh(self.current_speed) > 30.0)
@@ -1113,14 +1152,17 @@ class TrafficCar:
                 self.current_speed = _approach(
                     self.current_speed,
                     -_kmh_to_speed(8.0),
-                    _brake_rate(self.current_speed, grip, emergency=True) * frame_scale,
+                    _brake_rate(
+                        self.current_speed, grip, emergency=True, car=self
+                    ) * frame_scale,
                 )
             else:
                 self.reverse_timer = 0.0
                 self.current_speed = self.speed = 0.0
         else:
             self.current_speed = _control_speed(
-                self.current_speed, target_speed, grip, frame_scale, emergency
+                self.current_speed, target_speed, grip, frame_scale, emergency,
+                car=self,
             )
 
         # Steer toward the route, avoiding a wall when one side is clearly open.
@@ -1182,7 +1224,7 @@ class TrafficCar:
                 (105, 18, 22),
                 pygame.Rect(round(draw_pos[0] - 22), round(draw_pos[1] - 10), 44, 20),
             )
-            pygame.draw.circle(screen, (150, 25, 28), (round(draw_pos[0]), round(draw_pos[1])), 7)
+            screen.blit(self.image, self.image.get_rect(center=draw_pos))
             return
         screen.blit(self.image, self.image.get_rect(center=draw_pos))
         distance, turn = _route_heading(self)
@@ -1223,11 +1265,17 @@ class PoliceTrafficCar(TrafficCar):
     def __init__(self, start_node_id, bot_id):
         super().__init__(start_node_id, bot_id)
         self.is_police = True
-        self.mass = 1950.0
         self.siren_active = False
         self.player_target = False
         self.fine_response = False
         self.vehicle_class = "pursuit"
+        profile = _constants.VEHICLE_CONFIGS[self.vehicle_class]
+        self.mass = profile["mass"]
+        self.drive_type = profile["drive_type"]
+        self.has_abs = profile["has_abs"]
+        self.acceleration_factor = profile["acceleration"]
+        self.braking_factor = profile["braking"]
+        self.tire_grip = profile["tire_grip"]
         self.target_car = None
         self.state = "patrol"
         # Keep standard patrols just below the player's 130 km/h sport profile.
@@ -1280,7 +1328,9 @@ class PoliceTrafficCar(TrafficCar):
         if front_gap < 24.0:
             target_speed = 0.0
         elif front_gap < 110.0 or sensor_min_gap < 110.0:
-            braking_rate = _brake_rate(self.current_speed, grip, emergency=True)
+            braking_rate = _brake_rate(
+                self.current_speed, grip, emergency=True, car=self
+            )
             safety_buffer = 28.0 + min(18.0, abs(self.current_speed) * 2.0)
             target_speed = min(
                 target_speed,
@@ -1312,12 +1362,14 @@ class PoliceTrafficCar(TrafficCar):
             self.current_speed = _approach(
                 self.current_speed,
                 -_kmh_to_speed(8.0),
-                _brake_rate(self.current_speed, grip, emergency=True) * frame_scale,
+                _brake_rate(
+                    self.current_speed, grip, emergency=True, car=self
+                ) * frame_scale,
             )
         else:
             self.reverse_timer = 0.0
             self.current_speed = _control_speed(
-                self.current_speed, target_speed, grip, frame_scale
+                self.current_speed, target_speed, grip, frame_scale, car=self
             )
         self.speed = self.current_speed
         advanced = self._advance(
@@ -1339,6 +1391,7 @@ class PoliceTrafficCar(TrafficCar):
         self, col_mask, player_car, other_traffic, _traffic_state, frame_scale=1.0,
         weather_grip=None, pedestrians=(),
     ):
+        frame_scale = max(0.0, min(float(frame_scale), 1.0))
         if not self.is_alive:
             # Match TrafficCar: run the wreck's death animation down so the
             # respawn sweep can retire it at the right time.

@@ -3,6 +3,7 @@ import logging
 import math
 import random
 import time
+from array import array
 from datetime import date
 from dataclasses import dataclass
 from enum import IntEnum
@@ -32,6 +33,16 @@ import vehicle_preservation as _vehicle_preservation
 from wanted_system import WantedState
 
 _log = logging.getLogger(__name__)
+
+
+def _reload_sound_length(sound, fallback: float) -> float:
+    if sound is None:
+        return fallback
+    try:
+        length = float(sound.get_length())
+    except (pygame.error, AttributeError, TypeError, ValueError):
+        return fallback
+    return length if math.isfinite(length) and length > 0 else fallback
 
 
 def collision_obstacles(npc_cars, parked_cars=None, current_car=None):
@@ -252,6 +263,7 @@ HOUSE_SLEEP_SPOT = _constants.HOUSE_SLEEP_SPOT
 HOUSE_ENTRY_SPOT = _constants.HOUSE_ENTRY_SPOT
 GUNSHOP_POS = pygame.Vector2(10027, 4902)
 HOUSE_POS = (7738, 2325)
+CITY_START_POSITION = (7738, 2330)
 GUNSHOP_RADIUS = 80
 GUNSHOP_EXIT_SPOT = pygame.Vector2(352, 0)
 GUNSHOP_EXIT_RADIUS = 40
@@ -309,7 +321,7 @@ _GARAGE_TEXTS = {
         "money": "Money",
         "take": "Take vehicle",
         "leave": "Leave garage",
-        "controls": "Left/Right: choose car | E: take it | Esc: leave",
+        "controls": "A/D or ←/→: car | W/↑: engine | S/↓: wheels | E: take | Esc: exit",
         "max": "MAX",
         "kg": "kg",
         "uah": "₭",
@@ -332,7 +344,7 @@ _GARAGE_TEXTS = {
         "money": "Гроші",
         "take": "Забрати машину",
         "leave": "Вийти з гаража",
-        "controls": "←/→: вибір машини | E: забрати | Esc: вийти",
+        "controls": "A/D, ←/→: авто | W/↑: двигун | S/↓: колеса | E: забрати | Esc: вихід",
         "max": "МАКС",
         "kg": "кг",
         "uah": "₭",
@@ -355,7 +367,7 @@ _GARAGE_TEXTS = {
         "money": "Деньги",
         "take": "Забрать машину",
         "leave": "Выйти из гаража",
-        "controls": "←/→: выбор машины | E: забрать | Esc: выйти",
+        "controls": "A/D, ←/→: авто | W/↑: двигатель | S/↓: колёса | E: взять | Esc: выход",
         "max": "МАКС",
         "kg": "кг",
         "uah": "₭",
@@ -378,7 +390,7 @@ _GARAGE_TEXTS = {
         "money": "Dinero",
         "take": "Tomar vehículo",
         "leave": "Salir del garaje",
-        "controls": "←/→: elegir coche | E: tomar | Esc: salir",
+        "controls": "A/D, ←/→: coche | W/↑: motor | S/↓: ruedas | E: tomar | Esc: salir",
         "max": "MÁX",
         "kg": "kg",
         "uah": "₭",
@@ -401,7 +413,7 @@ _GARAGE_TEXTS = {
         "money": "Geld",
         "take": "Fahrzeug nehmen",
         "leave": "Garage verlassen",
-        "controls": "←/→: Fahrzeug wählen | E: nehmen | Esc: verlassen",
+        "controls": "A/D, ←/→: Auto | W/↑: Motor | S/↓: Reifen | E: nehmen | Esc: raus",
         "max": "MAX",
         "kg": "kg",
         "uah": "₭",
@@ -424,7 +436,7 @@ _GARAGE_TEXTS = {
         "money": "Argent",
         "take": "Prendre le véhicule",
         "leave": "Quitter le garage",
-        "controls": "←/→ : choisir | E : prendre | Échap : quitter",
+        "controls": "A/D, ←/→ : auto | W/↑ : moteur | S/↓ : roues | E : prendre | Échap : sortir",
         "max": "MAX",
         "kg": "kg",
         "uah": "₭",
@@ -1342,6 +1354,33 @@ def load_game_resources(
     )
 
 
+def _engine_pitch_variants(sound):
+    """Resample the short engine loop at five pitches without extra packages."""
+    mixer_format = pygame.mixer.get_init()
+    if not mixer_format:
+        return {}
+    _frequency, sample_size, channel_count = mixer_format
+    if sample_size != -16 or channel_count < 1:
+        return {}
+    try:
+        samples = array("h")
+        samples.frombytes(sound.get_raw())
+        frame_count = len(samples) // channel_count
+        variants = {}
+        for gear in range(1, 6):
+            pitch_ratio = 1.0 + (gear - 1) * 0.065
+            output = array("h")
+            output_frames = max(1, int(frame_count / pitch_ratio))
+            for frame in range(output_frames):
+                source_frame = min(frame_count - 1, int(frame * pitch_ratio))
+                start = source_frame * channel_count
+                output.extend(samples[start:start + channel_count])
+            variants[gear] = pygame.mixer.Sound(buffer=output.tobytes())
+        return variants
+    except (AttributeError, IndexError, TypeError, pygame.error, ValueError):
+        return {}
+
+
 def load_game_audio() -> GameAudio:
     """Create game sound effects and dedicated mixer channels."""
     sound_root = _ASSET_ROOT / "sounds"
@@ -1357,6 +1396,7 @@ def load_game_audio() -> GameAudio:
         "door_open": load_sound("cd_open.wav"),
         "door_close": load_sound("cd_close.wav"),
     }
+    car_sounds["engine_gears"] = _engine_pitch_variants(car_sounds["engine"])
     footsteps = {
         "asphalt": load_sound("footstep_on_stone.wav"),
         "dirt": load_sound("footstep_on_dirt.wav"),
@@ -1364,11 +1404,11 @@ def load_game_audio() -> GameAudio:
         "house": load_sound("footstep_on_wood.wav"),
     }
     weapon_sounds = {
-        "pistol_reload": load_sound("mathew37_reload.wav"),
-        "uzi_reload": load_sound("uzi_reload.wav"),
-        "shotgun_reload": load_sound("svityaz111_reload.wav"),
+        "pistol_reload": load_sound("uzi_reload.wav"),
+        "uzi_reload": load_sound("squarebun-m4a1-reload-sound-316890.mp3"),
+        "shotgun_reload": load_sound("freesound_community-shot-reload-sfx-36524.mp3"),
         "shotgun_quick_reload": load_sound("svityaz111_quick_reload.wav"),
-        "rifle_reload": load_sound("goida_g10_reload.wav"),
+        "rifle_reload": load_sound("freesound_community-gunreload_9-92134.mp3"),
         "machinegun_reload": load_sound("borzik_mk2_reload.wav"),
     }
     try:
@@ -1450,12 +1490,16 @@ from engine_radio import (
 class GameRadio(_EngineGameRadio):
     """Engine-compatible radio wrapper that wires in the game audio settings."""
 
-    def __init__(self, settings, *, monotonic_clock=None, allow_playback=True, in_game=False):
+    def __init__(
+        self, settings, *, monotonic_clock=None, allow_playback=True,
+        in_game=False, in_vehicle=True,
+    ):
         super().__init__(
             settings,
             monotonic_clock=monotonic_clock,
             allow_playback=allow_playback,
             in_game=in_game,
+            in_vehicle=in_vehicle,
             audio_settings=_audio_settings,
             asset_root=_ASSET_ROOT,
         )
@@ -1801,7 +1845,7 @@ class WeaponWheel:
             "name_key": "pistol",
             "damage": 34.0,
             "fire_delay": 1.0,
-            "reload_time": 3.0,
+            "reload_time": _constants.WEAPON_RELOAD_TIME_FALLBACKS["pistol"],
             "mag_size": 7,
             "reserve_max": 49,
             "spread_count": 1,
@@ -1816,7 +1860,7 @@ class WeaponWheel:
             "name_key": "uzi",
             "damage": 18.0,
             "fire_delay": 0.12,
-            "reload_time": 1.55,
+            "reload_time": _constants.WEAPON_RELOAD_TIME_FALLBACKS["uzi"],
             "mag_size": 30,
             "reserve_max": 180,
             "spread_count": 1,
@@ -1831,7 +1875,7 @@ class WeaponWheel:
             "name_key": "shotgun",
             "damage": 120.0,
             "fire_delay": 2.0,
-            "reload_time": 6.0,
+            "reload_time": _constants.WEAPON_RELOAD_TIME_FALLBACKS["shotgun"],
             "mag_size": 5,
             "reserve_max": 25,
             "spread_count": 8,
@@ -1846,7 +1890,7 @@ class WeaponWheel:
             "name_key": "rifle",
             "damage": 20.0,
             "fire_delay": 0.3,
-            "reload_time": 5.0,
+            "reload_time": _constants.WEAPON_RELOAD_TIME_FALLBACKS["rifle"],
             "mag_size": 50,
             "reserve_max": 150,
             "spread_count": 1,
@@ -1861,7 +1905,7 @@ class WeaponWheel:
             "name_key": "machinegun",
             "damage": 24.0,
             "fire_delay": 0.1,
-            "reload_time": 2.5,
+            "reload_time": _constants.WEAPON_RELOAD_TIME_FALLBACKS["machinegun"],
             "mag_size": 100,
             "reserve_max": 300,
             "spread_count": 1,
@@ -2086,11 +2130,15 @@ class WeaponWheel:
         self.reload_sounds = dict(audio.weapon_sounds)
         for weapon_type, sound_key in sound_keys.items():
             sound = self.reload_sounds.get(sound_key)
-            if sound is not None:
-                self.WEAPON_STATS[weapon_type]["reload_time"] = sound.get_length()
+            fallback = _constants.WEAPON_RELOAD_TIME_FALLBACKS[weapon_type]
+            self.WEAPON_STATS[weapon_type]["reload_time"] = _reload_sound_length(
+                sound, fallback
+            )
         quick_sound = self.reload_sounds.get("shotgun_quick_reload")
-        if quick_sound is not None:
-            self.quick_shotgun_reload_time = quick_sound.get_length()
+        self.quick_shotgun_reload_time = _reload_sound_length(
+            quick_sound,
+            _constants.WEAPON_RELOAD_TIME_FALLBACKS["shotgun"] * 0.72,
+        )
         self._reload_sound = None
 
     @classmethod
@@ -2357,9 +2405,7 @@ class WeaponWheel:
         if audio and hasattr(audio, "weapon_sounds"):
             sounds = audio.weapon_sounds
         sound = sounds.get(sound_key)
-        self._reload_duration = (
-            float(sound.get_length()) if sound is not None else stats["reload_time"]
-        )
+        self._reload_duration = _reload_sound_length(sound, stats["reload_time"])
         self._reload_sound = sound
         self.is_reloading = True
         self.reload_start_time = time.perf_counter()
@@ -3340,15 +3386,11 @@ def _clip_headlight_beam(beam, beam_rect, world_origin, screen_origin, forward, 
 
 
 class Car:
-    PHYSICS_PROFILES = {
-        "sport": (1450.0, 1.12, 0.96, 1.08),
-        "stolen-sedan": (1720.0, 0.92, 1.08, 0.92),
-        "stolen-police": (1900.0, 0.88, 1.16, 0.86),
-        "pursuit": (1900.0, 0.88, 1.16, 0.86),
-        "heavy": (2300.0, 0.76, 1.28, 0.72),
-    }
+    PHYSICS_PROFILES = _constants.VEHICLE_CONFIGS
 
     _ACCELERATION_BANDS = ((70.0, 0.9), (90.0, 0.35), (120.0, 0.16))
+    _GEAR_UPSHIFT_KMH = (28.0, 52.0, 78.0, 105.0)
+    _GEAR_SHIFT_FRAMES = 0.15 * FPS
 
     # Player vehicle handling tuning.  All values are expressed in the same
     # units as the rest of the class: ``speed`` is roughly km/h / 8 and the
@@ -3381,13 +3423,17 @@ class Car:
         self.accel = 0.09
         self.friction = 0.04
         self.brake_force = 0.3
-        self.mass, self.acceleration_factor, self.braking_factor, self.tire_grip = (
-            self.PHYSICS_PROFILES["sport"]
-        )
+        self.drive_type = "RWD"
+        self.has_abs = True
+        self.mass = 1450.0
+        self.acceleration_factor = 1.12
+        self.braking_factor = 0.96
+        self.tire_grip = 1.08
         self.base_max_speed = self.max_speed
         self.damage_zones = {"front": 100.0, "rear": 100.0, "left": 100.0, "right": 100.0}
         self.damage_visual_stage = 0
-        self._damaged_image_cache = {}
+        self._last_damage_zone = "front"
+        self.broken_headlights = set()
         self.camera_shake = 0.0
         self._damage_steer_bias = 0.0
         self.collision_sparks = []
@@ -3396,6 +3442,14 @@ class Car:
         self.engine_upgrade = 0
         self.wheel_upgrade = 0
         self.motion_velocity = pygame.Vector2()
+        self.yaw_rate = 0.0
+        self.suspension_pitch = 0.0
+        self.suspension_roll = 0.0
+        self._gear_shift_timer = 0.0
+        self._gear_shift_kick = 0.0
+        self.current_gear = 1
+        self.engine_rpm = 900.0
+        self.wheels_locked = False
         # Smoothed steering input (-1 .. 1).  It makes turn-in and turn-out
         # gradual instead of snapping the car to a new heading instantly.
         self.steer_input = 0.0
@@ -3430,10 +3484,18 @@ class Car:
             self.image = pygame.Surface((96, 48))
             self.image.fill((0, 0, 255))
         self.original_image = self.image.copy()
+        self.apply_vehicle_profile("sport")
 
     def apply_vehicle_profile(self, vehicle_class):
-        profile = self.PHYSICS_PROFILES.get(vehicle_class, self.PHYSICS_PROFILES["sport"])
-        self.mass, self.acceleration_factor, self.braking_factor, self.tire_grip = profile
+        profile = self.PHYSICS_PROFILES.get(
+            vehicle_class, self.PHYSICS_PROFILES["sport"]
+        )
+        self.mass = float(profile["mass"])
+        self.acceleration_factor = float(profile["acceleration"])
+        self.braking_factor = float(profile["braking"])
+        self.tire_grip = float(profile["tire_grip"])
+        self.drive_type = profile["drive_type"]
+        self.has_abs = bool(profile["has_abs"])
         self.vehicle_class = vehicle_class
 
     def _damage_vehicle(self, impact_velocity, entity=None):
@@ -3453,8 +3515,15 @@ class Car:
         other_mass = max(700.0, float(getattr(entity, "mass", 1500.0)))
         impact = impact_velocity.length()
         damage = min(45.0, impact * 2.2 * (other_mass / self.mass) ** 0.25)
+        if zone == "rear":
+            damage *= 0.4
+        if getattr(entity, "is_police", False):
+            damage *= 0.4
         self.damage_zones[zone] = max(0.0, self.damage_zones[zone] - damage)
+        self._last_damage_zone = zone
         self.health = max(0.0, self.health - damage)
+        if zone == "front" and damage >= 12.0:
+            self.broken_headlights.add(0 if lateral >= 0 else 1)
         impact_normal = {
             "front": forward,
             "rear": -forward,
@@ -3485,11 +3554,17 @@ class Car:
         )
         if stage != self.damage_visual_stage:
             self.damage_visual_stage = stage
-            self._damaged_image_cache.clear()
 
     def _accelerate_forward(self, frame_scale, traction=1.0):
         remaining_frames = frame_scale
         max_kmh = self.max_speed * 8
+        mass_factor = max(0.72, min(1.16, (1450.0 / max(self.mass, 500.0)) ** 0.38))
+        if self.drive_type == "AWD":
+            traction = min(1.12, traction * 1.12)
+        elif self.drive_type == "RWD":
+            traction *= 0.94
+        else:
+            traction *= 0.97
 
         while remaining_frames > 0:
             current_kmh = self.speed * 8
@@ -3500,7 +3575,9 @@ class Car:
             for limit_kmh, acceleration_per_frame in self._ACCELERATION_BANDS:
                 if current_kmh < limit_kmh:
                     band_limit = min(limit_kmh, max_kmh)
-                    acceleration_per_frame *= traction * self.acceleration_factor
+                    acceleration_per_frame *= (
+                        traction * self.acceleration_factor * mass_factor
+                    )
                     break
             else:
                 band_limit = max_kmh
@@ -3508,6 +3585,7 @@ class Car:
                     self._ACCELERATION_BANDS[-1][1]
                     * traction
                     * self.acceleration_factor
+                    * mass_factor
                 )
 
             frames_to_limit = (band_limit - current_kmh) / acceleration_per_frame
@@ -3518,8 +3596,10 @@ class Car:
 
     def _apply_brake(self, frame_scale, force, grip):
         """Decelerate toward a standstill, losing efficiency on slick roads."""
+        mass_factor = max(0.68, min(1.15, (1450.0 / max(self.mass, 500.0)) ** 0.24))
         deceleration = (
-            force * self.braking_factor * max(self._BRAKE_GRIP_FLOOR, grip) * frame_scale
+            force * self.braking_factor * mass_factor
+            * max(self._BRAKE_GRIP_FLOOR, grip) * frame_scale
         )
         if self.speed > 0:
             self.speed = max(0.0, self.speed - deceleration)
@@ -3534,6 +3614,27 @@ class Car:
         )
         self.speed *= (1.0 - rate) ** max(frame_scale, 0.0)
 
+    def _update_automatic_transmission(self, frame_scale):
+        self._gear_shift_timer = max(0.0, self._gear_shift_timer - frame_scale)
+        self._gear_shift_kick = max(0.0, self._gear_shift_kick - frame_scale * 0.12)
+        speed_kmh = abs(self.speed) * 8.0
+        next_gear = self.current_gear
+        if (
+            self.current_gear < 5
+            and speed_kmh >= self._GEAR_UPSHIFT_KMH[self.current_gear - 1]
+        ):
+            next_gear += 1
+        elif self.current_gear > 1:
+            downshift_at = self._GEAR_UPSHIFT_KMH[self.current_gear - 2] * 0.72
+            if speed_kmh < downshift_at:
+                next_gear -= 1
+        if next_gear != self.current_gear:
+            self.current_gear = next_gear
+            self._gear_shift_timer = self._GEAR_SHIFT_FRAMES
+            self._gear_shift_kick = 1.0
+        gear_speed = max(0.0, min(1.0, speed_kmh / 130.0))
+        self.engine_rpm = 900.0 + gear_speed * (6200.0 / self.current_gear)
+
     def _update_steering(
         self, left_pressed, right_pressed, frame_scale, grip, handbrake_pressed
     ):
@@ -3543,7 +3644,9 @@ class Car:
         self.steer_input += (target - self.steer_input) * blend
         if abs(self.steer_input) < 0.01:
             self.steer_input = 0.0
-        if abs(self.speed) <= 0.5 or self.steer_input == 0.0:
+        if abs(self.speed) <= 0.5 or (
+            self.steer_input == 0.0 and self._damage_steer_bias == 0.0
+        ):
             return
 
         current_kmh = abs(self.speed) * 8.0
@@ -3552,11 +3655,17 @@ class Car:
         if handbrake_pressed:
             steer *= self._HANDBRAKE_STEER_BOOST
         steer_grip = self._STEER_GRIP_FLOOR + (1.0 - self._STEER_GRIP_FLOOR) * grip
+        if self.wheels_locked:
+            steer_grip *= 0.38
         direction = 1 if self.speed > 0 else -1
-        self.angle += (
-            self.steer_input * steer * steer_grip * direction * frame_scale
-            + self._damage_steer_bias * frame_scale
+        target_yaw_rate = (
+            self.steer_input * steer * steer_grip * direction
+            + self._damage_steer_bias
         )
+        yaw_response = 0.32 * (1450.0 / max(self.mass, 500.0)) ** 0.16
+        yaw_blend = 1.0 - (1.0 - min(0.65, yaw_response)) ** frame_scale
+        self.yaw_rate += (target_yaw_rate - self.yaw_rate) * yaw_blend
+        self.angle += self.yaw_rate * frame_scale
 
     def _resolve_collision(
         self, velocity, forward, npc_cars, col_mask, pedestrians=(),
@@ -3649,6 +3758,7 @@ class Car:
         pedestrians=(),
     ):
         frame_scale = max(0.0, frame_scale)
+        previous_speed = self.speed
         self.just_hit = False
         self.collision_type = None
         self.collision_entity = None
@@ -3663,9 +3773,17 @@ class Car:
         right_pressed = False
         self.is_drifting = False
         self.is_braking = False
+        self.wheels_locked = False
         surface_grip = _get_surface_grip(col_mask, surface_map, self.pos, self.angle)
         surface_grip *= max(0.1, min(1.0, weather_grip))
         grip = max(self._MIN_GRIP, surface_grip)
+        forward = pygame.Vector2(1, 0).rotate(-self.angle + 180)
+        front_axle_grip = _get_surface_grip(
+            col_mask, surface_map, self.pos + forward * 22, self.angle
+        ) * max(0.1, min(1.0, weather_grip))
+        rear_axle_grip = _get_surface_grip(
+            col_mask, surface_map, self.pos - forward * 22, self.angle
+        ) * max(0.1, min(1.0, weather_grip))
         # A broken car does not respond to controls.
         if self.is_broken:
             active = False
@@ -3681,11 +3799,16 @@ class Car:
             throttle = keys[pygame.K_w] or keys[pygame.K_UP]
             brake_reverse = keys[pygame.K_s] or keys[pygame.K_DOWN]
             handbrake_pressed = keys[pygame.K_SPACE]
+            self._update_automatic_transmission(frame_scale)
             self.is_braking = (
                 (brake_reverse and self.speed > 0)
                 or (throttle and self.speed < 0)
                 or (handbrake_pressed and abs(self.speed) > 0.1)
             )
+            brake_efficiency = 1.0
+            if not self.has_abs and brake_reverse and self.speed > 7.5:
+                self.wheels_locked = True
+                brake_efficiency = 0.58
 
             if handbrake_pressed:
                 self._apply_brake(
@@ -3693,19 +3816,33 @@ class Car:
                 )
             elif brake_reverse and throttle:
                 if abs(self.speed) > 0.1:
-                    self._apply_brake(frame_scale, self.brake_force, grip)
+                    self._apply_brake(
+                        frame_scale, self.brake_force * brake_efficiency, grip
+                    )
                 else:
                     self.speed = 0.0
             elif throttle:
                 if self.speed < -0.1:
                     self._apply_brake(frame_scale, self.brake_force, grip)
+                elif self._gear_shift_timer > 0.0:
+                    self._coast(frame_scale, grip, multiplier=0.15)
                 else:
+                    driven_grip = (
+                        max(front_axle_grip, rear_axle_grip)
+                        if self.drive_type == "AWD"
+                        else front_axle_grip
+                        if self.drive_type == "FWD"
+                        else rear_axle_grip
+                    )
                     self._accelerate_forward(
-                        frame_scale, max(self._TRACTION_FLOOR, grip)
+                        frame_scale,
+                        max(self._TRACTION_FLOOR, min(grip, driven_grip)),
                     )
             elif brake_reverse:
                 if self.speed > 0.1:
-                    self._apply_brake(frame_scale, self.brake_force, grip)
+                    self._apply_brake(
+                        frame_scale, self.brake_force * brake_efficiency, grip
+                    )
                 else:
                     reverse_accel = (
                         self.accel
@@ -3785,22 +3922,55 @@ class Car:
             lateral_grip = (
                 0.42 if current_kmh > 30.0 else 0.65
             ) * surface_grip * self.handling
-        lateral_grip *= self.tire_grip
-        if self.is_drifting:
-            lateral_grip *= self.handling
-
         long_grip = self._LONGITUDINAL_GRIP_FLOOR + (
             1.0 - self._LONGITUDINAL_GRIP_FLOOR
         ) * grip
         long_blend = 1.0 - (1.0 - long_grip) ** frame_scale
-        lat_blend = 1.0 - (1.0 - max(0.01, min(0.95, lateral_grip))) ** frame_scale
         side = pygame.Vector2(-forward.y, forward.x)
         longitudinal = self.motion_velocity.dot(forward)
         lateral = self.motion_velocity.dot(side)
+        previous_lateral = lateral
+        front_lateral_grip = lateral_grip * self.tire_grip * front_axle_grip
+        rear_lateral_grip = lateral_grip * self.tire_grip * rear_axle_grip
+        speed_ratio = min(1.0, current_kmh / 100.0)
+        turn_load = abs(self.steer_input) * speed_ratio
+        if self.drive_type == "RWD" and throttle:
+            rear_lateral_grip *= max(0.52, 1.0 - 0.38 * turn_load)
+        elif self.drive_type == "FWD":
+            front_lateral_grip *= max(0.58, 1.0 - 0.32 * speed_ratio)
+        else:
+            offroad_bonus = 1.0 + (
+                1.0 - min(front_axle_grip, rear_axle_grip)
+            ) * 0.16
+            front_lateral_grip *= offroad_bonus
+            rear_lateral_grip *= offroad_bonus
+        lateral_grip = (front_lateral_grip + rear_lateral_grip) * 0.5
+        if self.is_drifting:
+            lateral_grip *= self.handling
+        if self.wheels_locked:
+            lateral_grip *= 0.46
+        lat_blend = 1.0 - (
+            1.0 - max(0.01, min(0.95, lateral_grip))
+        ) ** frame_scale
         self.motion_velocity = (
             forward * (longitudinal + (self.speed - longitudinal) * long_blend)
             + side * (lateral * (1.0 - lat_blend))
         )
+        if frame_scale > 0.0:
+            longitudinal_accel = (self.speed - previous_speed) / frame_scale
+            lateral_accel = (
+                self.motion_velocity.dot(side) - previous_lateral
+            ) / frame_scale
+            pitch_target = max(-5.0, min(5.0, -longitudinal_accel * 2.4))
+            pitch_target += self._gear_shift_kick * 1.2
+            roll_target = max(-7.0, min(7.0, -lateral_accel * 1.8))
+            suspension_blend = 1.0 - 0.82 ** frame_scale
+            self.suspension_pitch += (
+                pitch_target - self.suspension_pitch
+            ) * suspension_blend
+            self.suspension_roll += (
+                roll_target - self.suspension_roll
+            ) * suspension_blend
         velocity = self.motion_velocity
         old_pos = pygame.Vector2(self.pos)
         next_pos = self.pos + velocity * frame_scale
@@ -3816,6 +3986,11 @@ class Car:
             spawn_chance = 2 if self.health < self.max_health * 0.2 else 10
             if random.random() < min(1.0, frame_scale / spawn_chance):
                 self.create_smoke_particle()
+        if (
+            self.damage_zones["front"] < 55.0
+            and random.random() < min(1.0, frame_scale / 8.0)
+        ):
+            self.create_smoke_particle("front")
 
         if traffic.can_move_to(
             self, next_pos, npc_cars, col_mask, pedestrians=pedestrians
@@ -3823,7 +3998,11 @@ class Car:
             self.pos = next_pos
             self._collision_entity = None
             # Tire tracks.
-            if (self.is_braking and abs(self.speed) > 2.0) or self.is_drifting:
+            if (
+                (self.is_braking and abs(self.speed) > 2.0)
+                or self.is_drifting
+                or self.wheels_locked
+            ):
                 off_l = pygame.Vector2(0, 16).rotate(-self.angle + 180)
                 off_r = pygame.Vector2(0, -16).rotate(-self.angle + 180)
                 back_axle = forward * 35
@@ -3833,17 +4012,26 @@ class Car:
                 self.skid_marks[-1] = (*self.skid_marks[-1], 0.0)
                 if len(self.skid_marks) > 280:
                     self.skid_marks.pop(0)
+                if self.wheels_locked and random.random() < min(1.0, frame_scale / 3.0):
+                    self.create_smoke_particle("tires")
         else:
             self._resolve_collision(
                 velocity, forward, npc_cars, col_mask, pedestrians=pedestrians,
                 frame_scale=frame_scale,
             )
 
-    def create_smoke_particle(self):
-        """Create one smoke particle at the center of the car."""
-        # Spawn smoke near the car’s position.
-        spawn_x = self.pos.x + random.randint(-5, 5)
-        spawn_y = self.pos.y + random.randint(-5, 5)
+    def create_smoke_particle(self, zone=None):
+        """Create a smoke particle near the damaged panel or locked tires."""
+        forward = pygame.Vector2(1, 0).rotate(-self.angle + 180)
+        side = pygame.Vector2(-forward.y, forward.x)
+        if zone == "front":
+            smoke_origin = self.pos + forward * 38
+        elif zone == "tires":
+            smoke_origin = self.pos - forward * 28 + side * random.choice((-14, 14))
+        else:
+            smoke_origin = self.pos
+        spawn_x = smoke_origin.x + random.randint(-5, 5)
+        spawn_y = smoke_origin.y + random.randint(-5, 5)
 
         particle = [
             spawn_x,  # 0: x
@@ -3878,7 +4066,9 @@ class Car:
         side = pygame.Vector2(-forward.y, forward.x)
         beam = _get_headlight_beam(self.angle)
 
-        for lamp_offset in (side * 13, side * -13):
+        for index, lamp_offset in enumerate((side * 13, side * -13)):
+            if index in self.broken_headlights:
+                continue
             world_origin = self.pos + forward * 43 + lamp_offset
             screen_origin = center + forward * 43 + lamp_offset
             beam_rect = beam.get_rect(center=screen_origin + forward * 170)
@@ -3904,6 +4094,8 @@ class Car:
         for index, lamp_center in enumerate(
             (front_center + side * 13, front_center - side * 13)
         ):
+            if index in self.broken_headlights:
+                continue
             if self.damage_zones["front"] < 45.0 and (
                 pygame.time.get_ticks() // 130 + index
             ) % 2:
@@ -3938,43 +4130,6 @@ class Car:
         # Use the same cached rotated sprite that the collision mask is built
         # from, so the visible car and its collision silhouette stay identical.
         rotated, _collision_image_key = traffic._car_image(self)
-        if self.damage_visual_stage:
-            cache_key = (self.damage_visual_stage, int(self.angle) % 360, id(rotated))
-            damaged = self._damaged_image_cache.get(cache_key)
-            if damaged is None:
-                damaged = rotated.copy()
-                zone = min(self.damage_zones, key=self.damage_zones.get)
-                damage_direction = {
-                    "front": forward,
-                    "rear": -forward,
-                    "left": side,
-                    "right": -side,
-                }[zone]
-                damage_direction = damage_direction.rotate(self.angle)
-                center_point = pygame.Vector2(damaged.get_rect().center)
-                edge = center_point + damage_direction * min(24.0, 9.0 + self.damage_visual_stage * 3)
-                pygame.draw.circle(
-                    damaged,
-                    (35, 29, 28),
-                    (round(edge.x), round(edge.y)),
-                    4 + self.damage_visual_stage,
-                )
-                pygame.draw.line(
-                    damaged,
-                    (80, 72, 66),
-                    (round(edge.x - damage_direction.y * 8), round(edge.y + damage_direction.x * 8)),
-                    (round(edge.x + damage_direction.y * 8), round(edge.y - damage_direction.x * 8)),
-                    2,
-                )
-                pygame.draw.line(
-                    damaged,
-                    (105, 91, 82),
-                    (round(edge.x - damage_direction.y * 11), round(edge.y + damage_direction.x * 11)),
-                    (round(edge.x - damage_direction.y * 4), round(edge.y + damage_direction.x * 4)),
-                    1,
-                )
-                self._damaged_image_cache[cache_key] = damaged
-            rotated = damaged
         rect = rotated.get_rect(center=center)
 
         screen.blit(rotated, rect)
@@ -5939,14 +6094,165 @@ def draw_house_scene(screen, house_visual, house_info, atom_h, small_font, t):
     """Draw the house interior focused closely on Atom."""
     draw_interior_scene(screen, house_visual, atom_h)
 
-def handle_car_logic(atom, car, in_car):
+
+def _safe_car_exit_position(atom, car, col_mask=None, other_cars=()):
+    forward = pygame.Vector2(1, 0).rotate(-car.angle + 180)
+    side = pygame.Vector2(-forward.y, forward.x)
+    candidate_offsets = (
+        side * 58,
+        -side * 58,
+        side * 70,
+        -side * 70,
+        forward * 58,
+        -forward * 58,
+    )
+
+    def clear(candidate):
+        samples = (
+            pygame.Vector2(), pygame.Vector2(8, 0), pygame.Vector2(-8, 0),
+            pygame.Vector2(0, 8), pygame.Vector2(0, -8),
+        )
+        if col_mask is not None:
+            for offset in samples:
+                point = candidate + offset
+                x, y = round(point.x), round(point.y)
+                if not col_mask.get_rect().collidepoint(x, y):
+                    return False
+                pixel = col_mask.get_at((x, y))
+                if pixel.r > 200 and pixel.g < 50 and pixel.b < 50:
+                    return False
+
+        relative = (candidate - car.pos).rotate(car.angle)
+        if abs(relative.x) < 46 and abs(relative.y) < 22:
+            return False
+        return all(
+            not getattr(obstacle, "is_alive", True)
+            or candidate.distance_to(obstacle.pos) >= 45
+            for obstacle in (other_cars or ())
+        )
+
+    for offset in candidate_offsets:
+        candidate = pygame.Vector2(car.pos) + offset
+        if clear(candidate):
+            return candidate
+    return None
+
+
+def handle_car_logic(atom, car, in_car, col_mask=None, other_cars=()):
     """Handle entering and leaving the car with the F key."""
     if not in_car and atom.pos.distance_to(car.pos) < 100:
         return True # The player enters the car.
     elif in_car:
-        atom.pos = car.pos + pygame.Vector2(60, 0)
+        exit_position = _safe_car_exit_position(
+            atom, car, col_mask=col_mask, other_cars=other_cars
+        )
+        if exit_position is None:
+            return True
+        atom.pos.update(exit_position)
+        atom.is_moving = False
         return False # The player leaves the car.
     return in_car
+
+
+_GARAGE_VEHICLE_IMAGE_CACHE = {}
+_GARAGE_VEHICLE_NAMES = {
+    "sport": "Tornado Special",
+    "stolen-sedan": "NTK-2107 Classic (Zhiguli)",
+    "stolen-police": "Tornado 2025 Police",
+    "pursuit": "Tornado 2025 Police",
+    "sedan": "NTK-2107 Classic",
+    "heavy": "Heavy Vehicle",
+}
+
+
+def _garage_vehicle_image(vehicle_class):
+    vehicle_class = str(vehicle_class or "sport")
+    if vehicle_class in _GARAGE_VEHICLE_IMAGE_CACHE:
+        return _GARAGE_VEHICLE_IMAGE_CACHE[vehicle_class]
+    if vehicle_class in ("stolen-police", "pursuit"):
+        image = traffic.get_police_car_image()
+    elif vehicle_class in ("stolen-sedan", "sedan"):
+        image = traffic.get_traffic_car_image()
+    else:
+        try:
+            image = pygame.transform.scale(
+                load_image("cars/tornado/tornado_special.png", alpha=True),
+                (96, 48),
+            )
+        except (pygame.error, OSError):
+            image = pygame.Surface((96, 48), pygame.SRCALPHA)
+            image.fill((0, 0, 255, 255))
+    _GARAGE_VEHICLE_IMAGE_CACHE[vehicle_class] = image
+    return image
+
+
+def _garage_vehicle_name(vehicle):
+    vehicle_class = str(vehicle.get("vehicle_class", "sport"))
+    return (
+        vehicle.get("model_name")
+        or _GARAGE_VEHICLE_NAMES.get(vehicle_class)
+        or vehicle.get("name")
+        or "Vehicle"
+    )
+
+
+def _garage_key_action(event, keyboard):
+    if event.key == pygame.K_LEFT or keyboard.matches(event, pygame.K_a):
+        return "previous_vehicle"
+    if event.key == pygame.K_RIGHT or keyboard.matches(event, pygame.K_d):
+        return "next_vehicle"
+    if event.key == pygame.K_UP or keyboard.matches(event, pygame.K_w):
+        return "engine_upgrade"
+    if event.key == pygame.K_DOWN or keyboard.matches(event, pygame.K_s):
+        return "wheel_upgrade"
+    if keyboard.matches(event, pygame.K_u):
+        return "engine_upgrade"
+    if keyboard.matches(event, pygame.K_i) or keyboard.matches(event, pygame.K_r):
+        return "wheel_upgrade"
+    return None
+
+
+def _find_safe_spawn(collision_mask, preferred, *, house=False, radius=32):
+    """Find the nearest walkable pixel around a preferred house/city spawn."""
+    if collision_mask is None:
+        return pygame.Vector2(preferred)
+    origin_x, origin_y = round(preferred[0]), round(preferred[1])
+
+    def walkable(x, y):
+        if not collision_mask.get_rect().collidepoint(x, y):
+            return False
+        red, green, blue = collision_mask.get_at((x, y))[:3]
+        if house:
+            return (red, green, blue) != (0, 0, 0)
+        return not (red > 200 and green < 50 and blue < 50)
+
+    if walkable(origin_x, origin_y):
+        return pygame.Vector2(origin_x, origin_y)
+
+    for distance in range(1, max(1, int(radius)) + 1):
+        candidates = set()
+        for offset in range(-distance, distance + 1):
+            candidates.add((origin_x + offset, origin_y - distance))
+            candidates.add((origin_x + offset, origin_y + distance))
+            candidates.add((origin_x - distance, origin_y + offset))
+            candidates.add((origin_x + distance, origin_y + offset))
+        for x, y in sorted(
+            candidates,
+            key=lambda point: (point[0] - origin_x) ** 2 + (point[1] - origin_y) ** 2,
+        ):
+            if walkable(x, y):
+                return pygame.Vector2(x, y)
+    return None
+
+
+def _safe_house_spawn(house_collision, preferred=HOUSE_ENTRY_SPOT):
+    return _find_safe_spawn(house_collision, preferred, house=True)
+
+
+def _safe_city_spawn(col_mask, preferred=(7738, 2330)):
+    return _find_safe_spawn(col_mask, preferred)
+
+
 def check_house_exit(atom_h, house_info):
     px, py = int(atom_h.pos.x), int(atom_h.pos.y)
     if not house_info.get_rect().collidepoint(px, py):
@@ -6274,11 +6580,16 @@ def handle_car_audio(car, in_car, sounds, e_chan, c_chan):
 
     if not in_car:
         e_chan.stop()
+        car._audio_gear = None
         return
 
     # 1. Engine audio.
-    if not e_chan.get_busy():
-        e_chan.play(sounds['engine'], loops=-1)
+    gear = max(1, min(5, int(getattr(car, "current_gear", 1))))
+    gear_sounds = sounds.get("engine_gears", {})
+    engine_sound = gear_sounds.get(gear, sounds["engine"])
+    if not e_chan.get_busy() or getattr(car, "_audio_gear", None) != gear:
+        e_chan.play(engine_sound, loops=-1)
+        car._audio_gear = gear
 
     # Adjust volume based on speed.
     vol = min(0.6, 0.2 + (abs(car.speed) / 20.0))
@@ -6897,7 +7208,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
     in_car = False
 
     # GAME OBJECTS
-    atom = Player(7738, 2330)
+    atom = Player(*CITY_START_POSITION)
     # The starter vehicle is stored in the garage until the player takes it.
     # Keep the runtime vehicle object off the map while it is not deployed.
     car = Car(-1000, -1000)
@@ -6915,22 +7226,25 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         car.health = min(car_data.get("health", car.max_health), car.max_health)
         car.is_broken = car_data.get("is_broken", False)
         car.vehicle_class = car_data.get("vehicle_class", "sport")
+        car.apply_vehicle_profile(car.vehicle_class)
         car.is_police = car.vehicle_class == "stolen-police"
-        if car.is_police:
-            car.image = traffic.get_police_car_image()
-        elif car.vehicle_class == "stolen-sedan":
-            car.image = traffic.get_traffic_car_image()
+        car.image = _garage_vehicle_image(car.vehicle_class)
+        car.original_image = car.image.copy()
         car.engine_upgrade = int(car_data.get("engine_upgrade", 0))
         car.wheel_upgrade = int(car_data.get("wheel_upgrade", 0))
     else:
         car.pos.update(-1000, -1000)
+    safe_city_spawn = _safe_city_spawn(col_mask, atom.pos)
+    if safe_city_spawn is not None:
+        atom.pos.update(safe_city_spawn)
     apply_car_upgrades(car)
     saved_garage_cars = game_save.get("garage_cars") if game_save else None
     garage_cars = list(saved_garage_cars or [])
     parked_cars = []
     if not game_save or saved_garage_cars is None:
         garage_cars = [{
-            "name": "Special Tornado",
+            "name": _GARAGE_VEHICLE_NAMES["sport"],
+            "model_name": _GARAGE_VEHICLE_NAMES["sport"],
             "vehicle_class": "sport",
             "engine_upgrade": car.engine_upgrade,
             "wheel_upgrade": car.wheel_upgrade,
@@ -6961,6 +7275,11 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             house_data.get("y", HOUSE_ENTRY_SPOT[1]),
         )
         atom_h.angle = house_data.get("angle", 0)
+    safe_house_spawn = _safe_house_spawn(house_collision, atom_h.pos)
+    if safe_house_spawn is None:
+        safe_house_spawn = _safe_house_spawn(house_collision, HOUSE_ENTRY_SPOT)
+    if safe_house_spawn is not None:
+        atom_h.pos.update(safe_house_spawn)
     atom_g = HousePlayer(*GUNSHOP_ENTRY_SPOT)
     atom_g.pos.update(GUNSHOP_ENTRY_SPOT)
     gps = GPS()
@@ -6977,7 +7296,9 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
     wake_fade_started = None
     scene_transition = SceneTransition(duration=0.8)
     manual_headlights = False
-    radio = GameRadio(settings, allow_playback=True, in_game=True)
+    radio = GameRadio(
+        settings, allow_playback=True, in_game=True, in_vehicle=in_car
+    )
 
     # tutorial uses normal new-game spawn/state (in house), no forced overrides
 
@@ -7495,11 +7816,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         replacement.vehicle_class = "stolen-police" if stolen_police else "stolen-sedan"
         replacement.apply_vehicle_profile(replacement.vehicle_class)
         replacement.is_police = stolen_police
-        replacement.image = (
-            traffic.get_police_car_image()
-            if stolen_police
-            else traffic.get_traffic_car_image()
-        )
+        replacement.image = _garage_vehicle_image(replacement.vehicle_class)
+        replacement.original_image = replacement.image.copy()
         replacement.max_speed = 13.0 if stolen_police else 11.5
         replacement.base_max_speed = replacement.max_speed
         replacement.handling = 0.7 if stolen_police else 0.62
@@ -7582,9 +7900,12 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             screen.blit(done, done.get_rect(topright=(screen.get_width()-36, 30)))
 
     def car_record(vehicle, name=None):
+        vehicle_class = getattr(vehicle, "vehicle_class", "sport")
+        model_name = _garage_vehicle_name({"vehicle_class": vehicle_class})
         return {
-            "name": name or getattr(vehicle, "vehicle_class", "vehicle").replace("-", " ").title(),
-            "vehicle_class": getattr(vehicle, "vehicle_class", "sport"),
+            "name": name or model_name,
+            "model_name": model_name,
+            "vehicle_class": vehicle_class,
             "engine_upgrade": int(getattr(vehicle, "engine_upgrade", 0)),
             "wheel_upgrade": int(getattr(vehicle, "wheel_upgrade", 0)),
             "health": float(getattr(vehicle, "health", vehicle.max_health)),
@@ -7646,9 +7967,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         if len(garage_cars) >= 5:
             return "FULL"
         fade_screen(screen, True, duration=0.35)
-        current_record = car_record(
-            car, _garage_texts_for(languages[settings['lang_idx']])["current_vehicle"]
-        )
+        current_record = car_record(car)
         garage_cars.append(current_record)
         in_car = False
         car.pos.update(-1000, -1000)
@@ -7665,14 +7984,10 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
     def _take_vehicle_from_garage(stored):
         nonlocal car, in_car
         car.vehicle_class = stored.get("vehicle_class", "sport")
+        car.apply_vehicle_profile(car.vehicle_class)
         car.is_police = car.vehicle_class == "stolen-police"
-        car.image = (
-            traffic.get_police_car_image()
-            if car.is_police
-            else traffic.get_traffic_car_image()
-            if car.vehicle_class == "stolen-sedan"
-            else car.original_image
-        )
+        car.image = _garage_vehicle_image(car.vehicle_class)
+        car.original_image = car.image.copy()
         car.engine_upgrade = int(stored.get("engine_upgrade", 0))
         car.wheel_upgrade = int(stored.get("wheel_upgrade", 0))
         car.health = min(float(stored.get("health", car.max_health)), car.max_health)
@@ -7689,7 +8004,10 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         gt = _garage_texts_for(languages[settings['lang_idx']])
         engine_names = gt["engine_tiers"]
         wheel_names = gt["wheel_tiers"]
-        vehicle_weights = {"sport": 1600, "stolen-sedan": 1030, "stolen-police": 1420}
+        vehicle_weights = {
+            vehicle_class: int(profile["mass"])
+            for vehicle_class, profile in _constants.VEHICLE_CONFIGS.items()
+        }
         engine_prices = (250, 500, 900, 1400, 2100)
         wheel_prices = (180, 400, 750, 1200, 1800)
         screen.fill((20, 18, 16))
@@ -7698,7 +8016,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             if garage_cars and 0 <= selected_index < len(garage_cars)
             else None
         )
-        title_text = selected_car.get("name", gt["vehicle"]) if selected_car else gt["empty"]
+        title_text = _garage_vehicle_name(selected_car) if selected_car else gt["empty"]
         title = game_font.render(title_text, True, (238, 164, 47))
         title_rect = title.get_rect(center=(screen.get_width() // 2, 55))
         screen.blit(title, title_rect)
@@ -7713,12 +8031,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         preview = pygame.Surface((440, 300), pygame.SRCALPHA)
         preview.fill((34, 34, 39))
         if selected_car:
-            preview_image = (
-                traffic.get_police_car_image()
-                if selected_car.get("vehicle_class") == "stolen-police"
-                else traffic.get_traffic_car_image()
-                if selected_car.get("vehicle_class") == "stolen-sedan"
-                else car.image
+            preview_image = _garage_vehicle_image(
+                selected_car.get("vehicle_class", "sport")
             )
             preview_image = pygame.transform.smoothscale(preview_image, (384, 192))
             preview.blit(preview_image, preview_image.get_rect(center=preview.get_rect().center))
@@ -7799,8 +8113,12 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                         keyboard._pressed_scancodes.clear()
                         pygame.event.clear([pygame.KEYDOWN, pygame.KEYUP])
                         return "CONTINUE"
-                    if garage_cars and event.key in (pygame.K_LEFT, pygame.K_RIGHT):
-                        selected = (selected + (1 if event.key == pygame.K_RIGHT else -1)) % len(garage_cars)
+                    garage_action = _garage_key_action(event, keyboard)
+                    if garage_cars and garage_action in (
+                        "previous_vehicle", "next_vehicle"
+                    ):
+                        direction = 1 if garage_action == "next_vehicle" else -1
+                        selected = (selected + direction) % len(garage_cars)
                     elif (keyboard.matches(event, pygame.K_e) or event.key in (pygame.K_RETURN, pygame.K_KP_ENTER)) and selected_car:
                         stored = garage_cars.pop(selected)
                         _take_vehicle_from_garage(stored)
@@ -7811,7 +8129,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                         keyboard._pressed_scancodes.clear()
                         pygame.event.clear([pygame.KEYDOWN, pygame.KEYUP])
                         return "CONTINUE"
-                    elif selected_car and (keyboard.matches(event, pygame.K_u) or keyboard.matches(event, pygame.K_w)):
+                    elif selected_car and garage_action == "engine_upgrade":
                         level = int(selected_car.get("engine_upgrade", 0))
                         if level < 5 and money >= engine_prices[level]:
                             money -= engine_prices[level]
@@ -7820,7 +8138,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                             if tutorial:
                                 tutorial["upgraded_car"] = True
                                 tutorial["garage_used"] = True
-                    elif selected_car and (keyboard.matches(event, pygame.K_i) or keyboard.matches(event, pygame.K_r)):
+                    elif selected_car and garage_action == "wheel_upgrade":
                         level = int(selected_car.get("wheel_upgrade", 0))
                         if level < 5 and money >= wheel_prices[level]:
                             money -= wheel_prices[level]
@@ -8842,9 +9160,18 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                 ):
                     old_in_car = in_car
                     if in_car:
-                        in_car = handle_car_logic(atom, car, in_car)
-                        car_sfx['door_close'].play()
-                        radio.pause_for_exit()
+                        in_car = handle_car_logic(
+                            atom,
+                            car,
+                            in_car,
+                            col_mask=col_mask,
+                            other_cars=collision_obstacles(
+                                npc_cars, parked_cars, car
+                            ),
+                        )
+                        if old_in_car and not in_car:
+                            car_sfx['door_close'].play()
+                            radio.pause_for_exit()
                     else:
                         nearby_car = nearby_traffic_car(atom.pos)
                         if nearby_car is not None:
@@ -8853,6 +9180,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                             in_car = handle_car_logic(atom, car, in_car)
                         if in_car != old_in_car:
                             car_sfx['door_open'].play()
+                            atom.is_moving = False
+                            radio.set_in_vehicle(True)
                             if not radio.is_on:
                                 radio.toggle()
                             radio.resume()
@@ -9032,12 +9361,20 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             scene_manager.transition(transition_destination)
             game_state = scene_manager.current
             if game_state == "HOUSE":
-                atom_h.pos.update(HOUSE_ENTRY_SPOT)
+                safe_house_spawn = _safe_house_spawn(
+                    house_collision, HOUSE_ENTRY_SPOT
+                )
+                if safe_house_spawn is not None:
+                    atom_h.pos.update(safe_house_spawn)
             elif game_state == "GUNSHOP":
                 atom_g.pos.update(GUNSHOP_ENTRY_SPOT)
             else:
                 if scene_manager.previous == "HOUSE":
-                    atom.pos.update(7731, 2326)
+                    safe_city_spawn = _safe_city_spawn(
+                        col_mask, CITY_START_POSITION
+                    )
+                    if safe_city_spawn is not None:
+                        atom.pos.update(safe_city_spawn)
                 elif scene_manager.previous == "GUNSHOP":
                     atom.pos.update(GUNSHOP_POS.x, GUNSHOP_POS.y + 80)
                 else:
@@ -9079,7 +9416,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             target = car if in_car else atom
             off_x, off_y = camera.follow(target.pos)
 
-        radio.update()
+        radio.update(in_car=in_car)
 
         # 2. Update the game state.
 
@@ -9233,10 +9570,10 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                             car.damage_zones = {
                                 zone: 100.0 for zone in car.damage_zones
                             }
+                            car.broken_headlights.clear()
                             car.max_speed = car.base_max_speed
                             car._damage_steer_bias = 0.0
                             car.damage_visual_stage = 0
-                            car._damaged_image_cache.clear()
                             car.smoke_particles.clear()
                             car.repair_progress = 0
                             money -= 50
@@ -9337,7 +9674,11 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                 scene_manager.transition("HOUSE")
             game_state = "HOUSE"
             in_car = False
-            atom_h.pos.update(HOUSE_SLEEP_SPOT)
+            safe_house_spawn = _safe_house_spawn(
+                house_collision, HOUSE_ENTRY_SPOT
+            )
+            if safe_house_spawn is not None:
+                atom_h.pos.update(safe_house_spawn)
             atom.health = atom.max_health
             wanted.clear()
             projectiles.clear()
@@ -9853,7 +10194,11 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             fridge_stock[:] = FRIDGE_STARTING_STOCK
             if atom.health <= 0:
                 atom.health = atom.max_health
-                atom_h.pos.update(HOUSE_SLEEP_SPOT)
+                safe_house_spawn = _safe_house_spawn(
+                    house_collision, HOUSE_ENTRY_SPOT
+                )
+                if safe_house_spawn is not None:
+                    atom_h.pos.update(safe_house_spawn)
             save_sleep_game()
             if tutorial:
                 tutorial["slept_or_saved"] = True

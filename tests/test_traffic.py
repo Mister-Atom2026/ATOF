@@ -13,6 +13,38 @@ import constants
 
 
 class TrafficTests(unittest.TestCase):
+    def test_traffic_vehicle_profiles_drive_mass_sensitive_physics(self):
+        sedan = traffic.TrafficCar("A", 1)
+        patrol = traffic.PoliceTrafficCar("A", 2)
+        sedan_profile = constants.VEHICLE_CONFIGS["sedan"]
+        patrol_profile = constants.VEHICLE_CONFIGS["pursuit"]
+
+        self.assertEqual(sedan.mass, sedan_profile["mass"])
+        self.assertEqual(sedan.drive_type, sedan_profile["drive_type"])
+        self.assertEqual(sedan.has_abs, sedan_profile["has_abs"])
+        self.assertEqual(patrol.mass, patrol_profile["mass"])
+        self.assertEqual(patrol.drive_type, patrol_profile["drive_type"])
+        self.assertEqual(patrol.has_abs, patrol_profile["has_abs"])
+
+        light_car = traffic.TrafficCar("A", 3)
+        light_car.mass = 1450.0
+        light_car.acceleration_factor = 1.0
+        heavy_car = traffic.TrafficCar("A", 4)
+        heavy_car.vehicle_class = "heavy"
+        heavy_profile = constants.VEHICLE_CONFIGS["heavy"]
+        heavy_car.mass = heavy_profile["mass"]
+        heavy_car.acceleration_factor = heavy_profile["acceleration"]
+        heavy_car.braking_factor = heavy_profile["braking"]
+
+        self.assertGreater(
+            traffic._accel_rate(0.1, 1.0, light_car),
+            traffic._accel_rate(0.1, 1.0, heavy_car),
+        )
+        self.assertGreater(
+            traffic._brake_rate(10.0, 1.0, car=light_car),
+            traffic._brake_rate(10.0, 1.0, car=heavy_car),
+        )
+
     def test_init_traffic_count(self):
         cars = traffic.init_traffic(5, police_chance=0.0)
         self.assertEqual(len(cars), 5)
@@ -39,6 +71,19 @@ class TrafficTests(unittest.TestCase):
         traffic.prepare_collision_mask(surf)
         mask = traffic._world_obstacle_mask(surf)
         self.assertIsNotNone(mask)
+
+    def test_destroyed_traffic_keeps_its_original_sprite_without_center_dot(self):
+        car = traffic.TrafficCar("A", 5)
+        car.is_alive = False
+        car.death_timer = 60.0
+        car.image = pygame.Surface((96, 39), pygame.SRCALPHA)
+        car.image.fill((20, 120, 210, 255))
+        screen = pygame.Surface((160, 100), pygame.SRCALPHA)
+        car.pos.update(80, 50)
+
+        car.draw(screen, 0, 0)
+
+        self.assertEqual(screen.get_at((80, 50)), (20, 120, 210, 255))
 
     def test_can_move_to_false_on_blocked_mask(self):
         col = pygame.Surface((200, 200))
