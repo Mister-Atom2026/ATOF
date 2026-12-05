@@ -29,6 +29,7 @@ import engine_quest_hooks as _engine_quest_hooks
 import engine_tutorial as _engine_tutorial
 import engine_ui as _engine_ui
 import engine_ui_polish as _ui_polish
+import night_delivery as _night_delivery
 import vehicle_preservation as _vehicle_preservation
 from wanted_system import WantedState
 
@@ -261,6 +262,8 @@ WORLD_WIDTH = _constants.WORLD_WIDTH
 WORLD_HEIGHT = _constants.WORLD_HEIGHT
 HOUSE_SLEEP_SPOT = _constants.HOUSE_SLEEP_SPOT
 HOUSE_ENTRY_SPOT = _constants.HOUSE_ENTRY_SPOT
+HOUSE_UZI_TABLE_SCALE = 2.5
+HOUSE_UZI_TABLE_OFFSET = (-20, -20)
 GUNSHOP_POS = pygame.Vector2(10027, 4902)
 HOUSE_POS = (7738, 2325)
 CITY_START_POSITION = (7738, 2330)
@@ -475,7 +478,7 @@ _INTERACTION_TEXTS = {
         "fridge_full": "Already full", "fridge_close": "Esc  Close",
         "enter_gunshop": "Enter shop", "exit_gunshop": "Leave shop",
         "gunshop_browse": "Browse assortment",
-        "pick_up_uzi": "Pick up Uzi",
+        "pick_up_uzi": "Pick up Uzi", "start_night_delivery": "Start mission",
         "open_nightstand": "Open nightstand", "open_trunk": "Open trunk",
     },
     "Українська": {
@@ -491,7 +494,7 @@ _INTERACTION_TEXTS = {
         "fridge_full": "Ти вже ситий", "fridge_close": "Esc  Закрити",
         "enter_gunshop": "Увійти в магазин", "exit_gunshop": "Вийти з магазину",
         "gunshop_browse": "Переглянути асортимент",
-        "pick_up_uzi": "Підібрати Узі",
+        "pick_up_uzi": "Підібрати Узі", "start_night_delivery": "Почати місію",
         "open_nightstand": "Відкрити тумбочку", "open_trunk": "Відкрити багажник",
     },
     "Русский": {
@@ -507,7 +510,7 @@ _INTERACTION_TEXTS = {
         "fridge_full": "Ты уже сыт", "fridge_close": "Esc  Закрыть",
         "enter_gunshop": "Войти в магазин", "exit_gunshop": "Выйти из магазина",
         "gunshop_browse": "Посмотреть ассортимент",
-        "pick_up_uzi": "Подобрать Узи",
+        "pick_up_uzi": "Подобрать Узи", "start_night_delivery": "Начать миссию",
         "open_nightstand": "Открыть тумбочку", "open_trunk": "Открыть багажник",
     },
     "Español": {
@@ -523,7 +526,7 @@ _INTERACTION_TEXTS = {
         "fridge_full": "Ya estás lleno", "fridge_close": "Esc  Cerrar",
         "enter_gunshop": "Entrar en la tienda", "exit_gunshop": "Salir de la tienda",
         "gunshop_browse": "Ver surtido",
-        "pick_up_uzi": "Recoger Uzi",
+        "pick_up_uzi": "Recoger Uzi", "start_night_delivery": "Iniciar misión",
         "open_nightstand": "Abrir mesita de noche", "open_trunk": "Abrir maletero",
     },
     "Deutsch": {
@@ -539,7 +542,7 @@ _INTERACTION_TEXTS = {
         "fridge_full": "Schon satt", "fridge_close": "Esc  Schließen",
         "enter_gunshop": "Laden betreten", "exit_gunshop": "Laden verlassen",
         "gunshop_browse": "Sortiment ansehen",
-        "pick_up_uzi": "Uzi aufheben",
+        "pick_up_uzi": "Uzi aufheben", "start_night_delivery": "Mission starten",
         "open_nightstand": "Nachttisch öffnen", "open_trunk": "Kofferraum öffnen",
     },
     "Français": {
@@ -555,7 +558,7 @@ _INTERACTION_TEXTS = {
         "fridge_full": "Vous êtes déjà rassasié", "fridge_close": "Esc  Fermer",
         "enter_gunshop": "Entrer dans le magasin", "exit_gunshop": "Quitter le magasin",
         "gunshop_browse": "Voir l'assortiment",
-        "pick_up_uzi": "Ramasser l'Uzi",
+        "pick_up_uzi": "Ramasser l'Uzi", "start_night_delivery": "Démarrer la mission",
         "open_nightstand": "Ouvrir la table de chevet", "open_trunk": "Ouvrir le coffre",
     },
 }
@@ -1301,7 +1304,8 @@ def load_game_assets(
     collision_mask = pygame.transform.scale(collision_source, world_size)
     traffic.prepare_collision_mask(collision_mask, collision_source)
 
-    house_visual = load_image("ch_home/hm.png")
+    # Copper is a live world NPC now, so the house sprite must not contain her.
+    house_visual = load_image("ch_home/hm_non_cuper.png")
     house_size = (
         house_visual.get_width() * house_scale,
         house_visual.get_height() * house_scale,
@@ -6038,6 +6042,15 @@ def consume_fridge_food(survival, stock, index):
     stock[index] -= 1
     return restored
 
+class _IdleKeys:
+    """Key reader used while a mission dialogue owns input."""
+
+    def __getitem__(self, _key):
+        return False
+
+
+_MISSION_IDLE_KEYS = _IdleKeys()
+
 CITY_CAMERA_ZOOM = 1.25  # a slight focus boost, ~25% of the interior close-up feel
 
 INTERIOR_CAMERA_ZOOM = 4.0
@@ -6496,7 +6509,7 @@ def build_game_state_data(game_state, atom, atom_h, car, weapons, wanted,
                           honor_and_respect, money, total_earned, total_spent, game_time,
                           collected_treasures, distance_since_crash, current_drift_distance,
                           survival=None, garage_cars=None, shop_income_day=0,
-                          quest_state=None):
+                          quest_state=None, night_delivery_state=None):
     """Build the serializable state shared by manual and automatic saves."""
     data = {
         "game_state": game_state,
@@ -6554,6 +6567,8 @@ def build_game_state_data(game_state, atom, atom_h, car, weapons, wanted,
     }
     if quest_state is not None:
         data["quests"] = quest_state
+    if night_delivery_state is not None:
+        data["night_delivery"] = night_delivery_state
     return data
 
 
@@ -6561,13 +6576,13 @@ def save_game_state(game_state, atom, atom_h, car, weapons, wanted,
                     honor_and_respect, money, total_earned, total_spent, game_time,
                     collected_treasures, distance_since_crash, current_drift_distance,
                     survival=None, garage_cars=None, shop_income_day=0,
-                    quest_state=None):
+                    quest_state=None, night_delivery_state=None):
     """Persist the current open-world state."""
     save_game_save(build_game_state_data(
         game_state, atom, atom_h, car, weapons, wanted, honor_and_respect,
         money, total_earned, total_spent, game_time, collected_treasures,
         distance_since_crash, current_drift_distance, survival, garage_cars, shop_income_day,
-        quest_state=quest_state,
+        quest_state=quest_state, night_delivery_state=night_delivery_state,
     ))
 
 
@@ -7304,6 +7319,32 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
 
     game_font, small_font = resources.game_font, resources.small_font
 
+    saved_night_delivery = (
+        game_save.get("night_delivery", {}) if isinstance(game_save, dict) else {}
+    )
+    if not isinstance(saved_night_delivery, dict):
+        saved_night_delivery = {}
+    copper_sprite = pygame.transform.scale(
+        load_image("characters/copper.png", alpha=True), (48, 48)
+    )
+    night_delivery = _night_delivery.NightDeliveryMission(
+        copper_sprite=copper_sprite,
+        bandit_factory=lambda pos: HostileOfficer(pos),
+        create_projectile=create_projectile,
+        game_font=game_font,
+        small_font=small_font,
+        title_font=_cached_ui_font(None, 34, bold=True),
+        done=bool(saved_night_delivery.get("done", False)) or tutorial_mode,
+        stage=int(saved_night_delivery.get("stage", 0) or 0),
+    )
+
+    last_mission_stage = night_delivery.stage
+
+    def active_mission_markers():
+        markers = list(story_runtime.iter_markers()) if story_runtime is not None else []
+        markers.extend(night_delivery.markers())
+        return markers
+
     translations = {
         "English": {
             "hint": "[F] Enter / steal car", "enter": "[E] Enter House", "exit": "[E] Exit House",
@@ -7850,7 +7891,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         save_game_state(game_state, atom, atom_h, car, weapons, wanted,
                                         honor_and_respect, money, total_earned, total_spent, game_time,
                                         collected_treasures, distance_since_crash, current_drift_distance,
-                                        survival, garage_cars, shop_income_day)
+                                        survival, garage_cars, shop_income_day,
+                                        night_delivery_state=night_delivery.state())
         save_session_statistics(money, total_earned, total_spent, game_time, collected_treasures,
                                         personal_records, honor_and_respect)
         if story_runtime is not None:
@@ -7939,6 +7981,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                 officer.draw(screen, off_x, off_y)
             for projectile in projectiles:
                 projectile.draw(screen, off_x, off_y)
+            night_delivery.draw_world(screen, off_x, off_y)
             if in_car:
                 return
             screen_position = camera.world_to_screen(atom.pos)
@@ -8741,6 +8784,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             garage_cars,
             shop_income_day,
             quest_state=quest_state,
+            night_delivery_state=night_delivery.state(),
         )
 
     def _advance_game_time(minutes):
@@ -8930,6 +8974,11 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             if event.type == pygame.QUIT:
                 save_last_session_stats()
                 return "EXIT"
+            if night_delivery.handle_event(
+                event, keyboard, atom=atom, car=car,
+                in_car=in_car, game_state=game_state,
+            ):
+                continue
             if fridge_menu_open:
                 if event.type == pygame.KEYDOWN and not getattr(event, "repeat", False):
                     if event.key in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
@@ -9092,10 +9141,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                             story_runtime.emit("open_full_map", story_snapshot)
                         except Exception:
                             _log.debug("story event open_full_map failed", exc_info=True)
-                    story_markers = (
-                        story_runtime.iter_markers()
-                        if story_runtime is not None else None
-                    )
+                    story_markers = active_mission_markers()
                     full_screen_map(
                         screen, full_map_img, (car if in_car else atom),
                         current_world_width, current_world_height,
@@ -9264,6 +9310,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                             )
                             wanted_notice_until = time.perf_counter() + 2.5
                             continue
+                        night_delivery.complete_house_uzi_pickup()
                     elif pressed_e and atom_h.pos.distance_to(HOUSE_FRIDGE_POS) < HOUSE_FRIDGE_RADIUS:
                         fridge_menu_open = True
                     elif pressed_e and atom_h.pos.distance_to(HOUSE_NIGHTSTAND_POS) < HOUSE_NIGHTSTAND_RADIUS:
@@ -9477,6 +9524,9 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             # Parked cars are solid world objects, not decoration — include them
             # in every vehicle/pedestrian collision check.
             traffic_obstacles = collision_obstacles(npc_cars, parked_cars, car)
+            movement_keys = (
+                _MISSION_IDLE_KEYS if night_delivery.blocked else keys
+            )
             if in_car:
                 previous_car_pos = pygame.Vector2(car.pos)
                 pending_vehicle_contact = getattr(
@@ -9485,7 +9535,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                 if pending_vehicle_contact is not None:
                     car._pending_vehicle_contact = None
                 car.update(
-                    keys,
+                    movement_keys,
                     col_mask,
                     True,
                     traffic_obstacles,
@@ -9523,7 +9573,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                 )
             else:
                 atom.update(
-                    keys,
+                    movement_keys,
                     col_mask,
                     car,
                     traffic_obstacles,
@@ -9537,7 +9587,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     can_sprint=survival.can_sprint and not phone_active,
                 )
                 car.update(
-                    keys,
+                    movement_keys,
                     col_mask,
                     False,
                     traffic_obstacles,
@@ -9624,6 +9674,31 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             handle_surface_footsteps(keys, in_car, game_state, atom.pos, col_mask, step_sounds, foot_chan)
             handle_car_audio(car, in_car, car_sfx, engine_chan, crash_chan)
             update_combat(frame_scale)
+            night_delivery.update(
+                frame_scale,
+                atom=atom,
+                car=car,
+                in_car=in_car,
+                wanted=wanted,
+                projectiles=projectiles,
+                weapons=weapons,
+                col_mask=col_mask,
+                shot_sound=game_audio.weapon_sounds.get("shot"),
+            )
+            mission_reward = night_delivery.consume_reward()
+            if mission_reward:
+                money += mission_reward
+                total_earned += mission_reward
+                money_history.append((f"+{mission_reward}", "mission"))
+            if night_delivery.stage != last_mission_stage:
+                if night_delivery.stage == night_delivery.STAGE_DRIVE:
+                    gps.set_destination(tuple(night_delivery.roadside_pos))
+                elif night_delivery.stage == night_delivery.STAGE_CHASE:
+                    wanted.raise_level(3, reason="assault")
+                    gps.set_destination(tuple(night_delivery.garage_pos))
+                elif night_delivery.stage == night_delivery.STAGE_DONE:
+                    gps.clear_destination()
+                last_mission_stage = night_delivery.stage
             pedestrians = (
                 *fleeing_drivers, *hostile_officers, *ambient_pedestrians
             )
@@ -9713,6 +9788,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     officer.draw(screen, off_x, off_y)
                 for projectile in projectiles:
                     projectile.draw(screen, off_x, off_y)
+                night_delivery.draw_world(screen, off_x, off_y)
                 if in_car:
                     return
 
@@ -9781,10 +9857,18 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     labels=t,
                     hunger=survival.hunger,
                     health=atom.health,
-                    mission_markers=story_runtime.iter_markers() if story_runtime is not None else None,
+                    mission_markers=active_mission_markers(),
                 )
                 if not phone_active and phone_y_offset >= 449.0 and not weapons.wheel_open:
                     interactions = []
+                    if (
+                        not in_car
+                        and night_delivery.stage == night_delivery.STAGE_NOT_STARTED
+                        and not night_delivery.done
+                        and atom.pos.distance_to(night_delivery.copper_pos)
+                        <= _constants.NIGHT_DELIVERY_INTERACTION_RADIUS
+                    ):
+                        interactions.append(("E", "start_night_delivery"))
                     garage_nearby = (
                         (in_car and car.pos.distance_to(pygame.Vector2(_constants.GARAGE_POS)) < _constants.GARAGE_RADIUS)
                         or (
@@ -9891,19 +9975,36 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     item_y = round(
                         _constants.HOUSE_UZI_POS[1] * INTERIOR_CAMERA_ZOOM - cam_y
                     )
+                    scale = HOUSE_UZI_TABLE_SCALE
+                    off_x, off_y = HOUSE_UZI_TABLE_OFFSET
+
+                    def scaled_rect(x, y, width, height):
+                        return pygame.Rect(
+                            round(item_x + off_x + x * scale),
+                            round(item_y + off_y + y * scale),
+                            max(1, round(width * scale)),
+                            max(1, round(height * scale)),
+                        )
+
                     pygame.draw.rect(
                         screen, (35, 40, 48),
-                        (item_x - 4, item_y - 15, 8, 30),
-                        border_radius=2,
+                        scaled_rect(-4, -15, 8, 30),
+                        border_radius=round(2 * scale),
                     )
                     pygame.draw.rect(
                         screen, (75, 82, 91),
-                        (item_x - 2, item_y - 11, 4, 17),
+                        scaled_rect(-2, -11, 4, 17),
                     )
                     pygame.draw.rect(
                         screen, (28, 32, 38),
-                        (item_x + 2, item_y + 1, 5, 11),
+                        scaled_rect(2, 1, 5, 11),
                     )
+                    if night_delivery.stage == night_delivery.STAGE_PICKUP_UZI:
+                        pygame.draw.circle(
+                            screen, (120, 220, 150),
+                            (round(item_x + off_x), round(item_y + off_y)),
+                            20, 2,
+                        )
 
             def draw_house_ui():
                 draw_gta_minimap(
@@ -9918,7 +10019,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     health=atom.health,
                     preserve_aspect=True,
                     zoom=1.0,
-                    mission_markers=story_runtime.iter_markers() if story_runtime is not None else None,
+                    mission_markers=active_mission_markers(),
                 )
                 if phone_active or phone_y_offset < 449.0 or fridge_menu_open:
                     for prompt_id, state in list(interaction_prompt_alphas.items()):
@@ -9999,7 +10100,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     health=atom.health,
                     preserve_aspect=True,
                     zoom=1.0,
-                    mission_markers=story_runtime.iter_markers() if story_runtime is not None else None,
+                    mission_markers=active_mission_markers(),
                 )
                 if atom_g.pos.distance_to(GUNSHOP_COUNTER_POS) < GUNSHOP_COUNTER_RADIUS:
                     draw_interaction_prompt(screen, "E", _interaction_text(current_lang_name, "gunshop_browse"))
@@ -10035,6 +10136,12 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     story_runtime.draw_journal(screen, t)
             except Exception:
                 _log.debug("story HUD/journal render failed", exc_info=True)
+
+        if game_state == "CITY":
+            try:
+                night_delivery.draw_dialogue(screen)
+            except Exception:
+                _log.debug("night delivery dialogue render failed", exc_info=True)
 
         if fridge_menu_open:
             draw_fridge_menu(

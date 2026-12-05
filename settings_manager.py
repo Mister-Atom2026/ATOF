@@ -245,6 +245,9 @@ def load_game_save():
     quests = values.get("quests")
     if not isinstance(quests, dict):
         quests = {}
+    night_delivery = values.get("night_delivery")
+    if not isinstance(night_delivery, dict):
+        night_delivery = {}
 
     return {
         "hero_health": _finite_number(values.get("hero_health"), default=100.0, maximum=100.0),
@@ -314,6 +317,10 @@ def load_game_save():
         "distance_streak": _finite_number(values.get("distance_streak")),
         "drift_streak": _finite_number(values.get("drift_streak")),
         "quests": quests,
+        "night_delivery": {
+            "done": bool(night_delivery.get("done", False)),
+            "stage": _bounded_int(night_delivery.get("stage", 0), 0, 0, 5),
+        },
     }
 
 

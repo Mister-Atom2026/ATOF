@@ -35,6 +35,28 @@ NPC_TRAFFIC_LIMIT = 26
 NPC_RESPAWN_SECONDS = 60.0
 NPC_PEDESTRIAN_LIMIT = 14
 
+# Quest-giver marker letters (GTA-style). Copper = "C" for the first mission.
+QUEST_MARKER_LETTERS = {
+    "atom": "A",
+    "copper": "C",
+    "cesium": "Cs",
+    "platinum": "P",
+}
+
+# Mission 01 — "Нічна доставка". All coordinates are real walkable points on the
+# existing map, verified against world/vyshneve_collision.png.
+NIGHT_DELIVERY_COPPER_POS = (GARAGE_POS[0] - 100, GARAGE_POS[1] - 10)
+NIGHT_DELIVERY_ROADSIDE_POS = (9867, 4942)
+NIGHT_DELIVERY_BANDIT_POSITIONS = (
+    (9967, 4862),
+    (10027, 4862),
+    (9967, 4982),
+    (10087, 4982),
+)
+NIGHT_DELIVERY_GARAGE_POS = (7991, 2338)
+NIGHT_DELIVERY_INTERACTION_RADIUS = 100
+NIGHT_DELIVERY_REWARD = 500
+
 # Lightweight per-model vehicle tuning shared by player and traffic physics.
 VEHICLE_CONFIGS = {
 	"sport": {
