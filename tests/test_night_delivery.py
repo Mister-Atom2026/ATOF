@@ -100,8 +100,8 @@ class NightDeliveryTests(unittest.TestCase):
         self.assertIsNone(mission.dialogue)
 
         atom.pos.update(
-            constants.NIGHT_DELIVERY_COPPER_POS[0] + 50,
-            constants.NIGHT_DELIVERY_COPPER_POS[1],
+            constants.HOUSE_ENTRY_SPOT[0] + 50,
+            constants.HOUSE_ENTRY_SPOT[1],
         )
         self.assertTrue(mission.handle_event(
             far, keyboard, atom=atom, car=car, in_car=False, game_state="CITY"

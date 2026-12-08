@@ -149,7 +149,7 @@ class NightDeliveryMission:
         self.stage = int(stage)
         if self.done:
             self.stage = self.STAGE_DONE
-        self.copper_pos = pygame.Vector2(constants.NIGHT_DELIVERY_COPPER_POS)
+        self.copper_pos = pygame.Vector2(constants.HOUSE_ENTRY_SPOT)
         self.roadside_pos = pygame.Vector2(constants.NIGHT_DELIVERY_ROADSIDE_POS)
         self.garage_pos = pygame.Vector2(constants.NIGHT_DELIVERY_GARAGE_POS)
         self.dialogue: tuple[tuple[str, str, str], ...] | None = None
@@ -187,6 +187,7 @@ class NightDeliveryMission:
         portrait = self._portraits.get(key)
         if portrait is None:
             portrait = pygame.image.load(portrait_path(character, emotion)).convert_alpha()
+            portrait = pygame.transform.smoothscale(portrait, (128, 128))
             self._portraits[key] = portrait
         return portrait
 
