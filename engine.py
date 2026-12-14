@@ -957,23 +957,24 @@ class CompanionAI:
     def update(self, dt, atom, car, in_car, navigator, col_mask, vehicles=(), enemies=()) -> None:
         """Advance the companion for one frame with hysteresis state machine.
         
-        States:
-        - IDLE: dist < 55px, trail cleared, waits near player
-        - FOLLOW: dist > 85px, follows breadcrumbs trail (recorded every 40px, max 25)
-        - WAIT_FAR: dist > 500px, stops and waits, shows prompt, GPS points to companion
-        - CAR_ENTRY: player in car within 220px, runs to passenger door
-        - IN_CAR: riding as passenger
-        
-        Combat assist: when < 380px to living enemies, fires from base pistol
-        with smooth rotation toward target.
+        Breadcrumbs system (after mission activation):
+        - Every 40px Atom records his position into deque(maxlen=25)
+        - Midi follows trail at player's speed, sliding to nearest point with LOS
+        - Like "Zhiguli" - line of sight check to trail points
+        - When reaching point, continues to next trail point (repeats player's path)
+        - Minimum distance to player: 20px (won't crowd closer)
+        - Hysteresis states: IDLE (<55px), FOLLOW (>85px), WAIT_FAR (>500px)
+        - Combat assist: <380px to enemies, fires base pistol with smooth aim
         """
         vehicles = vehicles or []
         enemies = enemies or []
         player_pos = pygame.Vector2(atom.pos)
         dist_to_player = self.pos.distance_to(player_pos)
         
-        # Update breadcrumbs trail (always record, regardless of state)
-        self._update_player_trail(player_pos)
+        # Update breadcrumbs trail (only after mission started, i.e., not in IDLE before activation)
+        # The trail is recorded when in FOLLOW or WAIT_FAR states
+        if self._state in (self.STATE_FOLLOW, self.STATE_WAIT_FAR, self.STATE_CAR_ENTRY):
+            self._update_player_trail(player_pos)
         
         # Handle car entry/exit transitions (edge detection) - highest priority
         if in_car and not self._prev_in_car:
@@ -996,19 +997,6 @@ class CompanionAI:
             return
         
         self._prev_in_car = in_car
-        
-        # State machine logic
-        if self._state == self.STATE_IN_CAR:
-            # Already in the car - ride along with it
-            self.pos.update(car.pos)
-            self.in_car = True
-            # Face player direction
-            to_player = (player_pos - self.pos).normalize()
-            target_angle = math.degrees(math.atan2(to_player.y, to_player.x))
-            self._smooth_rotate(target_angle, dt)
-            self.move_angle = target_angle
-            self.render_angle = target_angle - 90.0
-            return
         
         # Combat assist: find nearest living enemy within range
         combat_target = None
@@ -1048,26 +1036,24 @@ class CompanionAI:
         
         # Execute state behavior
         if self._state == self.STATE_IDLE:
-            # Stay near player, face them
-            to_player = (player_pos - self.pos).normalize() if dist_to_player > 1.0 else pygame.Vector2(0, -1)
-            target_angle = math.degrees(math.atan2(to_player.y, to_player.x))
-            self._smooth_rotate(target_angle, dt)
-            self.move_angle = target_angle
-            self.render_angle = target_angle - 90.0
-            # Small drift to stay close
-            if dist_to_player > 30.0:
-                move_dir = to_player
-                desired_pos = self.pos + move_dir * self.speed * 0.5 * dt
-                self.pos.update(self._slide_move(desired_pos, col_mask, vehicles))
+            # Wait at garage/start position - don't follow, don't record trail
+            # Face player direction if they're nearby
+            if dist_to_player > 1.0:
+                to_player = (player_pos - self.pos).normalize()
+                target_angle = math.degrees(math.atan2(to_player.y, to_player.x))
+                self._smooth_rotate(target_angle, dt)
+                self.move_angle = target_angle
+                self.render_angle = target_angle - 90.0
             return
         
         elif self._state == self.STATE_WAIT_FAR:
             # Stop and wait, face player
-            to_player = (player_pos - self.pos).normalize()
-            target_angle = math.degrees(math.atan2(to_player.y, to_player.x))
-            self._smooth_rotate(target_angle, dt)
-            self.move_angle = target_angle
-            self.render_angle = target_angle - 90.0
+            if dist_to_player > 1.0:
+                to_player = (player_pos - self.pos).normalize()
+                target_angle = math.degrees(math.atan2(to_player.y, to_player.x))
+                self._smooth_rotate(target_angle, dt)
+                self.move_angle = target_angle
+                self.render_angle = target_angle - 90.0
             # Combat assist even while waiting
             if combat_target:
                 self._handle_combat_assist(combat_target, dt)
@@ -1104,91 +1090,74 @@ class CompanionAI:
                     self.pos.update(desired_pos)
             return
         
+        elif self._state == self.STATE_IN_CAR:
+            # Already in the car - ride along with it
+            self.pos.update(car.pos)
+            self.in_car = True
+            # Face forward (car direction)
+            self.move_angle = getattr(car, "angle", 0)
+            self.render_angle = self.move_angle - 90.0
+            return
+        
         elif self._state == self.STATE_FOLLOW:
-            # Follow breadcrumbs trail
-            trail_target = self._find_trail_target(player_pos, col_mask, vehicles)
+            # BREADCRUMBS TRAIL FOLLOWING (like Zhiguli - LOS checks)
+            # Find the nearest trail point that has clear LOS from Midi
+            trail_target = None
+            for i in range(len(self._player_trail) - 1, -1, -1):
+                pt = self._player_trail[i]
+                # Check LOS from Midi to trail point (like Zhiguli seeing each other)
+                if self._has_line_of_sight(self.pos, pt, col_mask):
+                    # Check if we can stand there and no vehicle collision
+                    if self._can_stand_at(pt, col_mask, vehicles):
+                        trail_target = pt
+                        break
             
             if trail_target is not None:
-                # Check if path to trail target is clear (LOS + no vehicles)
-                path_clear = (
-                    self._has_line_of_sight(self.pos, trail_target, col_mask) and
-                    not self._check_vehicle_collision_on_segment(self.pos, trail_target, vehicles)
-                )
+                # Move towards trail target at player's speed
+                to_target = trail_target - self.pos
+                dist_to_target = to_target.length()
                 
-                if path_clear:
-                    # Direct path to trail target - follow via _slide_move
-                    to_target = trail_target - self.pos
-                    if to_target.length() > 2.0:
-                        move_dir = to_target.normalize()
-                        target_move_angle = math.degrees(math.atan2(move_dir.y, move_dir.x))
-                        self._smooth_rotate(target_move_angle, dt)
-                        self.move_angle = target_move_angle
-                        self.render_angle = target_move_angle - 90.0
-                        move_speed = self.speed * self.SPRINT_MULTIPLIER
-                        desired_pos = self.pos + move_dir * move_speed * dt
-                        desired_pos = self._slide_move(desired_pos, col_mask, vehicles)
-                        self.pos.update(desired_pos)
-                else:
-                    # Obstacle blocks path - try to find alternative trail point
-                    # (No local A* - just look for older trail point with LOS)
-                    for i in range(len(self._player_trail) - 1, -1, -1):
-                        alt_point = self._player_trail[i]
-                        if (self._has_line_of_sight(self.pos, alt_point, col_mask) and
-                            self._can_stand_at(alt_point, col_mask, vehicles) and
-                            not self._check_vehicle_collision_on_segment(self.pos, alt_point, vehicles)):
-                            to_target = alt_point - self.pos
-                            if to_target.length() > 2.0:
-                                move_dir = to_target.normalize()
-                                target_move_angle = math.degrees(math.atan2(move_dir.y, move_dir.x))
-                                self._smooth_rotate(target_move_angle, dt)
-                                self.move_angle = target_move_angle
-                                self.render_angle = target_move_angle - 90.0
-                                move_speed = self.speed * self.SPRINT_MULTIPLIER
-                                desired_pos = self.pos + move_dir * move_speed * dt
-                                desired_pos = self._slide_move(desired_pos, col_mask, vehicles)
-                                self.pos.update(desired_pos)
-                            break
-            else:
-                # NO TRAIL TARGET: fallback to simple follow behind player
-                atom_angle = getattr(atom, "angle", 0)
-                angle_rad = math.radians(-atom_angle + 180)
-                forward = pygame.Vector2(math.cos(angle_rad), math.sin(angle_rad))
-                side = pygame.Vector2(-forward.y, forward.x)
-                target_pos = (
-                    player_pos
-                    + forward * self.follow_distance
-                    + side * self.side_offset
-                )
-                target_pos = navigator.find_walkable_position(target_pos, col_mask)
+                # Don't get closer than 20px to player
+                if dist_to_player < 20.0:
+                    # Too close - back off
+                    if dist_to_player > 1.0:
+                        away_dir = (self.pos - player_pos).normalize()
+                        desired_pos = self.pos + away_dir * self.speed * dt
+                        self.pos.update(self._slide_move(desired_pos, col_mask, vehicles))
+                    return
                 
-                catching_up = dist_to_player > self.catch_up_distance
-                move_speed = self.speed * self.SPRINT_MULTIPLIER * (1.5 if catching_up else 1.0)
-                
-                if target_pos.distance_to(self.pos) > 2.0:
-                    to_target = target_pos - self.pos
+                if dist_to_target > 2.0:
                     move_dir = to_target.normalize()
                     target_move_angle = math.degrees(math.atan2(move_dir.y, move_dir.x))
                     self._smooth_rotate(target_move_angle, dt)
                     self.move_angle = target_move_angle
                     self.render_angle = target_move_angle - 90.0
-
-                    self.pos.update(
-                        navigator.smart_step(
-                            self.pos, target_pos, move_speed, dt, col_mask, self.nav, vehicles=vehicles
-                        )
-                    )
-                    self.pos = self._slide_move(self.pos, col_mask, vehicles)
+                    
+                    # Move at player's current speed (or our base speed, whichever is higher)
+                    move_speed = max(self.speed, getattr(atom, "speed", self.speed))
+                    desired_pos = self.pos + move_dir * move_speed * dt
+                    desired_pos = self._slide_move(desired_pos, col_mask, vehicles)
+                    self.pos.update(desired_pos)
+                else:
+                    # Reached this trail point - continue to next one on next frame
+                    pass
+            else:
+                # No trail points with LOS - fallback: stay at current position, face player
+                if dist_to_player > 1.0:
+                    to_player = (player_pos - self.pos).normalize()
+                    target_angle = math.degrees(math.atan2(to_player.y, to_player.x))
+                    self._smooth_rotate(target_angle, dt)
+                    self.move_angle = target_angle
+                    self.render_angle = target_angle - 90.0
             
             # Combat assist while following
             if combat_target:
                 self._handle_combat_assist(combat_target, dt)
             
-            # Never crowd/push the player
-            separation = self.pos - player_pos
-            if 0.0 < separation.length() < self.personal_space:
-                step = separation.normalize() * min(
-                    120.0 * dt, self.personal_space - separation.length()
-                )
+            # Never crowd/push the player (minimum 20px)
+            if 0.0 < dist_to_player < 20.0:
+                away_dir = (self.pos - player_pos).normalize()
+                step = away_dir * min(120.0 * dt, 20.0 - dist_to_player)
                 self.pos.update(navigator.move_point(self.pos, step, col_mask))
                 self.pos = self._slide_move(self.pos, col_mask, vehicles)
             return
