@@ -94,7 +94,7 @@ class SurvivalAndRadioTests(unittest.TestCase):
         self.assertEqual(player.health, 40)
 
     def test_armed_player_faces_cursor_without_moving_toward_it(self):
-        with patch("engine.load_image", return_value=pygame.Surface((48, 48))):
+        with patch("engine.load_image", return_value=pygame.Surface((16, 16))):
             player = engine.Player(100, 100)
         collision = pygame.Surface((200, 200))
         collision.fill((255, 255, 255))
@@ -125,7 +125,7 @@ class SurvivalAndRadioTests(unittest.TestCase):
         keys[pygame.K_d] = True
         keys[pygame.K_LSHIFT] = True
         positions = []
-        with patch("engine.load_image", return_value=pygame.Surface((48, 48))):
+        with patch("engine.load_image", return_value=pygame.Surface((16, 16))):
             for can_sprint in (True, False):
                 player = engine.Player(50, 50)
                 player.update(keys, collision, can_sprint=can_sprint)

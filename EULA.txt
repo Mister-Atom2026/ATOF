@@ -1,0 +1,80 @@
+ATOF — END USER LICENSE AGREEMENT (EULA)
+Version 1.0 — 2026-12-11
+Nayra Studio
+
+PLEASE READ THIS AGREEMENT CAREFULLY BEFORE INSTALLING, COPYING OR PLAYING ATOF.
+BY INSTALLING OR PLAYING THE GAME, YOU AGREE TO BE BOUND BY THE TERMS OF THIS
+AGREEMENT. IF YOU DO NOT AGREE, DO NOT INSTALL OR PLAY THE GAME.
+
+1. LICENSE GRANT
+   Nayra Studio grants you a non-exclusive, non-transferable, revocable,
+   limited license to install and play ATOF, free of charge, for your personal,
+   non-commercial entertainment. This license does not transfer ownership of
+   the game or of any of its content to you.
+
+2. AGE RATING
+   ATOF is intended for audiences aged 16 and over. It contains fictional
+   crime, stylized violence and mature themes. It is a work of fiction; any
+   resemblance to real persons, places, organizations or events is
+   coincidental.
+
+3. CONTENT YOU MAY CREATE
+   You may record, stream and publish videos, screenshots and streams of your
+   gameplay, including on YouTube, TikTok, Twitch and similar platforms, and
+   you may monetize that content, provided that:
+     a) you do not claim ownership of the game or its assets;
+     b) you do not present yourself as affiliated with or endorsed by
+        Nayra Studio;
+     c) your content complies with the rules of the platform you publish on.
+
+4. RESTRICTIONS
+   You may NOT, without prior written permission:
+     a) sell, rent, lease, lend, sublicense, redistribute or repackage the
+        game or any part of it;
+     b) claim authorship of the game, its story, characters or artwork;
+     c) extract, rip, re-upload or reuse game assets (art, audio, text,
+        story) in other works, commercially or otherwise;
+     d) remove, alter or obscure any proprietary notices or labels;
+     e) use the game or its assets to train machine-learning models;
+     f) circumvent technical protection measures.
+
+5. NO WARRANTY
+   THE GAME IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. THE ENTIRE RISK AS
+   TO THE QUALITY AND PERFORMANCE OF THE GAME IS WITH YOU.
+
+6. LIMITATION OF LIABILITY
+   IN NO EVENT SHALL NAYRA STUDIO BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+   FROM, OUT OF OR IN CONNECTION WITH THE GAME OR THE USE OR INABILITY TO USE
+   THE GAME, INCLUDING BUT NOT LIMITED TO LOSS OF DATA, PROFITS OR GOODWILL.
+   BECAUSE THE GAME IS PROVIDED FREE OF CHARGE, THE TOTAL LIABILITY OF
+   NAYRA STUDIO SHALL NOT EXCEED ZERO (0) MONETARY UNITS.
+
+7. UPDATES
+   The game may offer an optional update check against the public GitHub
+   Releases API. Updates are optional and are governed by this Agreement.
+   Refusing an update does not affect your rights to use your installed copy.
+
+8. PRIVACY
+   The game does not collect or sell personal data. Save games and settings
+   (config.json, statistics.json, saves) are stored locally on your device.
+   See PRIVACY.md for details.
+
+9. TERMINATION
+   This Agreement terminates automatically if you breach any of its terms.
+   Upon termination you must destroy all copies of the game in your
+   possession.
+
+10. GOVERNING LAW
+    This Agreement is governed by the laws of Ukraine. Disputes shall be
+    resolved in the courts of Ukraine, unless mandatory consumer protection
+    law in your country provides otherwise.
+
+11. CHANGES
+    We may update this Agreement in future releases. Material changes will be
+    indicated in the release notes. Continued use after an update constitutes
+    acceptance of the updated Agreement.
+
+Questions: open an issue at https://github.com/Mister-Atom2026/ATOF/issues

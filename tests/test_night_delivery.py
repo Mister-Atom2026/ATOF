@@ -39,7 +39,7 @@ class _FakeBandit:
 def _make_mission(**kwargs):
     font = pygame.font.Font(None, 20)
     defaults = dict(
-        copper_sprite=pygame.Surface((48, 48), pygame.SRCALPHA),
+        copper_sprite=pygame.Surface((16, 16), pygame.SRCALPHA),
         bandit_factory=lambda pos: _FakeBandit(pos),
         create_projectile=lambda *a, **k: SimpleNamespace(
             owner=k.get("owner", a[2] if len(a) > 2 else "police"),
@@ -49,6 +49,8 @@ def _make_mission(**kwargs):
         game_font=font,
         small_font=font,
         title_font=font,
+        navigator=engine.WorldNavigator(),
+        companion=engine.CompanionAI(constants.NIGHT_DELIVERY_COPPER_POS),
     )
     defaults.update(kwargs)
     return night_delivery.NightDeliveryMission(**defaults)
@@ -88,6 +90,28 @@ class NightDeliveryTests(unittest.TestCase):
                 self.assertTrue(os.path.exists(path), path)
                 self.assertEqual(pygame.image.load(path).get_size(), (128, 128))
 
+    def test_portraits_are_trimmed_and_forced_to_128(self):
+        mission = _make_mission()
+        for character in ("atom", "copper", "cesium", "platinum"):
+            portrait = mission._portrait(character, "neutral")
+            self.assertEqual(portrait.get_size(), (128, 128))
+
+    def test_uzi_marker_switches_between_street_and_house(self):
+        mission = _make_mission()
+        mission.stage = mission.STAGE_PICKUP_UZI
+        street = list(mission.markers("CITY"))
+        self.assertEqual(len(street), 1)
+        self.assertEqual(
+            street[0].position, tuple(constants.HOUSE_ENTRY_SPOT)
+        )
+        house = list(mission.markers("HOUSE"))
+        self.assertEqual(len(house), 1)
+        self.assertEqual(
+            house[0].position, tuple(constants.HOUSE_UZI_POS)
+        )
+        mission.stage = mission.STAGE_DRIVE
+        self.assertEqual(list(mission.markers("HOUSE")), [])
+
     def test_mission_starts_only_from_copper_marker(self):
         mission = _make_mission()
         keyboard = SimpleNamespace(matches=lambda event, key: event.key == key)
@@ -100,8 +124,8 @@ class NightDeliveryTests(unittest.TestCase):
         self.assertIsNone(mission.dialogue)
 
         atom.pos.update(
-            constants.HOUSE_ENTRY_SPOT[0] + 50,
-            constants.HOUSE_ENTRY_SPOT[1],
+            constants.NIGHT_DELIVERY_COPPER_POS[0] + 50,
+            constants.NIGHT_DELIVERY_COPPER_POS[1],
         )
         self.assertTrue(mission.handle_event(
             far, keyboard, atom=atom, car=car, in_car=False, game_state="CITY"
@@ -161,6 +185,91 @@ class NightDeliveryTests(unittest.TestCase):
         self.assertEqual(mission.consume_reward(), 500)
         self.assertEqual(mission.consume_reward(), 0)
         self.assertEqual(mission.markers(), ())
+
+    def test_mission_reuses_engine_navigation_and_companion(self):
+        navigator = engine.WorldNavigator()
+        companion = engine.CompanionAI((100, 200))
+        mission = _make_mission(navigator=navigator, companion=companion)
+
+        self.assertIs(mission.navigator, navigator)
+        self.assertIs(mission.companion, companion)
+        self.assertEqual(tuple(mission.copper_pos), (100, 200))
+        mission.copper_pos = (110, 210)
+        self.assertEqual(tuple(companion.pos), (110, 210))
+        self.assertFalse(mission.copper_in_car)
+
+    def test_bandit_spawns_inside_radius_and_separated(self):
+        mission = _make_mission()
+        # Keep the test on a small synthetic map instead of the world mask.
+        mission.bandit_spawn_center = pygame.Vector2(200, 200)
+        mission.bandit_spawn_radius = 100.0
+        mission.bandit_spawn_count = 4
+        mission.bandit_min_separation = 34.0
+        mask = pygame.Surface((400, 400))
+        mask.fill((255, 255, 255))
+
+        mission._prepare_bandits(mask)
+
+        self.assertEqual(len(mission.bandits), 4)
+        for bandit in mission.bandits:
+            distance = bandit.pos.distance_to(mission.bandit_spawn_center)
+            self.assertLessEqual(distance, mission.bandit_spawn_radius + 0.01)
+            self.assertTrue(mission._can_stand(bandit.pos, mask, 10))
+        for i, first in enumerate(mission.bandits):
+            for second in mission.bandits[i + 1:]:
+                self.assertGreaterEqual(
+                    first.pos.distance_to(second.pos),
+                    mission.bandit_min_separation - 0.01,
+                )
+
+    def test_bandit_spawn_rejects_wall_and_occupancy(self):
+        mission = _make_mission()
+        mission.bandit_spawn_center = pygame.Vector2(200, 200)
+        mission.bandit_spawn_radius = 100.0
+        mission.bandit_spawn_count = 4
+        mission.bandit_min_separation = 34.0
+        mask = pygame.Surface((400, 400))
+        mask.fill((255, 255, 255))
+        # A wall stripe through the middle of the spawn disk.
+        pygame.draw.rect(mask, (255, 0, 0), pygame.Rect(180, 0, 40, 400))
+
+        mission._prepare_bandits(mask)
+
+        self.assertEqual(len(mission.bandits), 4)
+        for bandit in mission.bandits:
+            self.assertTrue(mission._can_stand(bandit.pos, mask, 10))
+            self.assertTrue(
+                bandit.pos.x <= 170.0 or bandit.pos.x >= 230.0,
+                f"spawn {bandit.pos} too close to the wall",
+            )
+
+    def test_smart_step_routes_around_wall(self):
+        mission = _make_mission()
+        mask = pygame.Surface((600, 400))
+        mask.fill((255, 255, 255))
+        # Vertical wall with a gap at the bottom; the direct route is blocked.
+        pygame.draw.rect(mask, (255, 0, 0), pygame.Rect(280, 0, 40, 280))
+
+        start = pygame.Vector2(200, 200)
+        goal = pygame.Vector2(400, 200)
+        self.assertFalse(mission._line_clear(start, goal, mask))
+        path = mission._plan_path(start, goal, mask)
+        self.assertGreater(len(path), 1)
+        for point in path:
+            self.assertTrue(mission._can_stand(point, mask, 10), point)
+        # The route must dip below the wall instead of crossing it.
+        self.assertGreater(max(point.y for point in path), 280.0)
+
+        position = pygame.Vector2(start)
+        state = {"path": [], "goal": None, "timer": 0.0}
+        for _ in range(900):
+            position = mission._smart_step(
+                position, goal, 120.0, 1 / 60, mask, state
+            )
+            if position.distance_to(goal) <= 24.0:
+                break
+        self.assertLessEqual(position.distance_to(goal), 24.0)
+        self.assertTrue(mission._can_stand(position, mask))
 
     def test_house_texture_has_no_baked_copper(self):
         source = open("engine.py", encoding="utf-8").read()

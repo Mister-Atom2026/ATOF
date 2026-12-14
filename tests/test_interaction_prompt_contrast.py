@@ -93,7 +93,8 @@ class InteractionPromptContrastTests(unittest.TestCase):
         screen = _blank_screen((255, 255, 255))
         panel, key, _label = engine.draw_interaction_prompt(screen, "E", "Enter car")
         plate = screen.get_at((panel.right - 8, panel.centery))[:3]
-        keycap = screen.get_at((key.centerx, key.centery))[:3]
+        # Check keycap background color at top-left area (avoiding centered glyph)
+        keycap = screen.get_at((key.left + 4, key.top + 4))[:3]
         dark_glyph_pixels = sum(
             1
             for y in range(key.top + 4, key.bottom - 4)

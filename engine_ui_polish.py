@@ -209,6 +209,14 @@ def draw_menu_header(surface: pygame.Surface, topleft: tuple[int, int], title: s
     Returns the bounding rect of the header so callers can lay out rows below.
     """
     accent = tuple(accent or color("accent"))
+    if font is None:
+        # Large menu headings use the Tektur display font when available.
+        try:
+            import engine as _engine
+
+            font = _engine.load_display_font(30)
+        except Exception:
+            font = None
     title_font = font or _ui_font(28, "semibold")
     tx, ty = int(topleft[0]), int(topleft[1])
     kicker_font = _ui_font(12, "regular")

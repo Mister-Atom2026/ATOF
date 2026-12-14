@@ -69,6 +69,19 @@ def _font(size: int = 22, *, weight: str = "regular", bold: bool = False):
     return font
 
 
+def _display_font(size: int):
+    """Tektur display font for large headings (falls back to Inter bold)."""
+    try:
+        import engine as _engine  # local import avoids hard dependency at import time
+
+        loader = getattr(_engine, "load_display_font", None)
+        if callable(loader):
+            return loader(size)
+    except Exception:
+        pass
+    return _font(size, weight="bold", bold=True)
+
+
 def _draw_glass_panel(surface: pygame.Surface, rect: pygame.Rect, *, accent=(212, 91, 18),
                       radius: int = 12, alpha: int = 210) -> None:
     panel = pygame.Surface(rect.size, pygame.SRCALPHA)
@@ -222,7 +235,7 @@ def draw_objectives_journal(screen: pygame.Surface, quest: QuestState | None,
     screen.blit(dim, (0, 0))
     _draw_glass_panel(screen, panel, radius=16, alpha=235)
 
-    title_font = _font(34, weight="bold", bold=True)
+    title_font = _display_font(34)
     item_font = _font(24, weight="medium")
     desc_font = _font(20)
     hint_font = _font(18)
@@ -521,6 +534,23 @@ def draw_marker_icon(surface: pygame.Surface, center: tuple[int, int], *,
     pygame.draw.circle(surface, inner, center, max(2, radius // 3))
 
 
+def _draw_letter_marker(surface: pygame.Surface, center: tuple[int, int],
+                        letter: str, color, radius: int = 12) -> None:
+    """GTA-style bold quest letter with a crisp black outline."""
+    if not letter:
+        return
+    size = max(20, int(radius * 2.4))
+    font = _font(size, bold=True, weight="bold")
+    fill = tuple(color) if color else (217, 119, 54)
+    base = font.render(letter, True, fill)
+    outline = font.render(letter, True, (0, 0, 0))
+    rect = base.get_rect(center=center)
+    for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2),
+                   (-2, -2), (2, -2), (-2, 2), (2, 2)):
+        surface.blit(outline, rect.move(dx, dy))
+    surface.blit(base, rect)
+
+
 def world_to_minimap_point(world_pos, player_pos, world_w, world_h,
                            map_scale_x, map_scale_y, map_origin_x, map_origin_y,
                            radar_size, radar_center, zoom_offset, *,
@@ -604,8 +634,14 @@ def draw_mission_markers_minimap(screen: pygame.Surface, markers: Iterable[Missi
                 size, center, (radar_rect.x + ox, radar_rect.y + oy),
                 clamp_to_edge=True,
             )
-            draw_marker_icon(screen, pos, color=marker.color, radius=marker.radius,
-                             kind=getattr(marker, "kind", None), selected=bool(getattr(marker, "selected", False)))
+            if marker.kind == "ally" and getattr(marker, "label_default", ""):
+                _draw_letter_marker(
+                    screen, pos, marker.label_default,
+                    marker.color, marker.radius,
+                )
+            else:
+                draw_marker_icon(screen, pos, color=marker.color, radius=marker.radius,
+                                 kind=getattr(marker, "kind", None), selected=bool(getattr(marker, "selected", False)))
     finally:
         screen.set_clip(clip_prev)
 
@@ -624,8 +660,15 @@ def draw_mission_markers_full_map(screen: pygame.Surface, markers: Iterable[Miss
             continue
         mx, my = world_to_map(*marker.position)
         radius = max(6, int(marker.radius * max(1.0, map_zoom * 0.8)))
-        draw_marker_icon(screen, (mx, my), color=marker.color, radius=radius,
-                         kind=getattr(marker, "kind", None), selected=bool(getattr(marker, "selected", False)))
+        is_letter_marker = marker.kind == "ally" and getattr(marker, "label_default", "")
+        if is_letter_marker:
+            _draw_letter_marker(screen, (mx, my), marker.label_default,
+                                marker.color, radius)
+        else:
+            draw_marker_icon(screen, (mx, my), color=marker.color, radius=radius,
+                             kind=getattr(marker, "kind", None), selected=bool(getattr(marker, "selected", False)))
+        if is_letter_marker:
+            continue
         name = tr(labels, marker.label_key, marker.label_default or marker.id)
         if name:
             font = _font(max(14, int(14 * min(map_zoom, 2.0))))

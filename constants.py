@@ -3,6 +3,9 @@ WIDTH, HEIGHT = 1280, 720  # Keep the window size fixed.
 WORLD_WIDTH, WORLD_HEIGHT = 1280 * 4, 720 * 4  # Full world-map dimensions.
 FPS = 60
 
+# Semantic game version, checked against GitHub Releases at startup.
+GAME_VERSION = "9.0.0"
+
 # Measured reload-audio lengths used when the mixer is unavailable.
 WEAPON_RELOAD_TIME_FALLBACKS = {
 	"pistol": 1.550023,
@@ -31,6 +34,12 @@ HOUSE_UZI_RADIUS = 28
 # City garage interaction point on the map.
 GARAGE_POS = (7991, 2338)
 GARAGE_RADIUS = 100
+
+# Gun shop entrance (main doors), in world coordinates. Shared by the gun-shop
+# interaction, the GPS/radar marker and mission 01 ("Нічна доставка") objective
+# and ambush spawn, so they always stay glued to the real entrance.
+GUNSHOP_POS = (10027, 4902)
+GUNSHOP_RADIUS = 80
 NPC_TRAFFIC_LIMIT = 26
 NPC_RESPAWN_SECONDS = 60.0
 NPC_PEDESTRIAN_LIMIT = 14
@@ -45,14 +54,19 @@ QUEST_MARKER_LETTERS = {
 
 # Mission 01 — "Нічна доставка". All coordinates are real walkable points on the
 # existing map, verified against world/vyshneve_collision.png.
-NIGHT_DELIVERY_COPPER_POS = (GARAGE_POS[0] - 100, GARAGE_POS[1] - 10)
-NIGHT_DELIVERY_ROADSIDE_POS = (9867, 4942)
-NIGHT_DELIVERY_BANDIT_POSITIONS = (
-    (9967, 4862),
-    (10027, 4862),
-    (9967, 4982),
-    (10087, 4982),
-)
+# Copper waits at (7700, 2500) - ~300px from garage (7991, 2338) to avoid
+# overlapping [E] prompts with garage interaction (GARAGE_RADIUS=100).
+NIGHT_DELIVERY_COPPER_POS = (7700, 2500)
+# Mission target: the gun-shop entrance itself (GUNSHOP_POS). Used for the
+# objective marker, the yellow radar/GPS marker and the Stage-DRIVE trigger.
+NIGHT_DELIVERY_ROADSIDE_POS = GUNSHOP_POS
+# Bandits spawn smartly on the sidewalk inside this disk around the gun-shop
+# entrance: a random point is accepted only when it is collision-free and not
+# occupied by another bandit (see NightDeliveryMission._pick_bandit_spawn).
+NIGHT_DELIVERY_BANDIT_SPAWN_CENTER = GUNSHOP_POS
+NIGHT_DELIVERY_BANDIT_SPAWN_RADIUS = 100
+NIGHT_DELIVERY_BANDIT_COUNT = 4
+NIGHT_DELIVERY_BANDIT_MIN_SEPARATION = 34
 NIGHT_DELIVERY_GARAGE_POS = (7991, 2338)
 NIGHT_DELIVERY_INTERACTION_RADIUS = 100
 NIGHT_DELIVERY_REWARD = 500

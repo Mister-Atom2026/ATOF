@@ -1,0 +1,50 @@
+MIT License
+
+Copyright (c) 2026 Nayra Studio (Atom Corer)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+ASSETS & STORY LICENSE
+--------------------------------------------------------------------------------
+
+The MIT License above applies ONLY to the source code of this project.
+
+The following materials are NOT covered by the MIT License and are licensed
+separately, all rights reserved:
+
+  Copyright (c) 2026 Nayra Studio — All Rights Reserved.
+
+  * The ATOF name and the NS (Nayra Studio) logo;
+  * All characters, names, dialogue, story, lore and narrative content;
+  * All artwork, sprites, character portraits, UI art, maps and environment
+    artwork (assets/, characters/, world/, ch_home/, cars/, weapons/, videos/);
+  * All audio, music and voice content (radio/, sounds/);
+  * The game's distinctive trade dress and marketing materials.
+
+You may NOT copy, modify, redistribute, relicense, sell or create derivative
+works from these materials, in whole or in part, without prior written
+permission from Nayra Studio, except for uses expressly permitted by
+EULA.txt (e.g. playing the game, streaming gameplay, and publishing videos of
+gameplay).
+
+Third-party components (fonts, audio, libraries) remain under their own
+licenses; see CREDITS.md. The Tektur and Inter fonts are licensed under the
+SIL Open Font License 1.1. Third-party audio is licensed by its authors as
+indicated in CREDITS.md.

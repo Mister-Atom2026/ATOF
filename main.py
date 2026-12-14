@@ -1,15 +1,18 @@
 import os
 os.environ.setdefault("SDL_VIDEO_CENTERED", "1")
+import sys
+import webbrowser
+from pathlib import Path
 
 import pygame
 
 from settings_manager import load_settings, load_statistics, save_settings
 
-VERSION = "9.0.0"
-RELEASE_NAME = "Release 9.0.0"
-APP_SETTINGS = load_settings()
-
 import constants
+
+VERSION = constants.GAME_VERSION
+RELEASE_NAME = f"Release {constants.GAME_VERSION}"
+APP_SETTINGS = load_settings()
 
 constants.WIDTH = APP_SETTINGS["video_width"]
 constants.HEIGHT = APP_SETTINGS["video_height"]
@@ -36,8 +39,11 @@ pygame.display.set_caption("ATOF")
 
 import engine
 import open_world
-from video_intro import play_intro_videos
+import updater
+from video_intro import play_intro_videos, play_splash_screens
 LANGUAGES = list(engine.SUPPORTED_LANGUAGES)
+_UPDATE_CHECKER = updater.UpdateChecker(constants.GAME_VERSION)
+_RELEASES_URL = "https://github.com/Mister-Atom2026/ATOF/releases"
 
 COLOR_BG = (0, 0, 0)
 COLOR_WHITE = (255, 255, 255)
@@ -49,20 +55,34 @@ def _menu_font_path(weight="regular"):
     except Exception:
         return str(engine._FONT_PATH)
 
+
+def _logo_font(size):
+    """Display font (Tektur Bold) for the ATOF logo; Inter bold as fallback."""
+    try:
+        return engine.load_display_font(size)
+    except Exception:
+        try:
+            return pygame.font.Font(_menu_font_path("bold"), size)
+        except (pygame.error, OSError):
+            return pygame.font.Font(None, size)
+
+
 try:
-    logo_font = pygame.font.Font(_menu_font_path("bold"), 150)
+    logo_font = _logo_font(150)
     menu_font = pygame.font.Font(_menu_font_path("semibold"), 70)
     settings_font = pygame.font.Font(_menu_font_path("regular"), 42)
+    update_font = pygame.font.Font(_menu_font_path("medium"), 22)
 except (pygame.error, OSError):
     logo_font = pygame.font.Font(None, 150)
     menu_font = pygame.font.Font(None, 70)
     settings_font = pygame.font.Font(None, 42)
+    update_font = pygame.font.Font(None, 22)
 
 
 def rebuild_fonts():
     global logo_font, menu_font, settings_font
     try:
-        logo_font = pygame.font.Font(_menu_font_path("bold"), min(150, max(80, HEIGHT // 6)))
+        logo_font = _logo_font(min(150, max(80, HEIGHT // 6)))
         menu_font = pygame.font.Font(_menu_font_path("semibold"), min(70, max(40, HEIGHT // 10)))
         settings_font = pygame.font.Font(_menu_font_path("regular"), min(42, max(24, HEIGHT // 17)))
     except (pygame.error, OSError):
@@ -83,9 +103,6 @@ def load_and_play_menu_music():
         engine.configure_audio(APP_SETTINGS)
     except (pygame.error, OSError):
         pass
-
-
-load_and_play_menu_music()
 
 translations = {
     "English": {
@@ -489,6 +506,48 @@ _CONTROLS_TRANSLATIONS = {
 for _language, _labels in _CONTROLS_TRANSLATIONS.items():
     translations[_language].update(_labels)
 
+_UPDATE_LEGAL_TRANSLATIONS = {
+    "English": {
+        "update_available": "Update available: v{version} — click to download",
+        "legal_docs": "Licenses & Legal",
+        "legal_title": "Licenses, EULA & Privacy",
+        "legal_hint": "Left/Right documents  ·  Up/Down/wheel scroll  ·  Esc — back",
+    },
+    "Українська": {
+        "update_available": "Доступне оновлення: v{version} — натисніть, щоб завантажити",
+        "legal_docs": "Ліцензії та право",
+        "legal_title": "Ліцензії, EULA та конфіденційність",
+        "legal_hint": "←/→ документи  ·  ↑/↓/коліщатко прокрутка  ·  Esc — назад",
+    },
+    "Русский": {
+        "update_available": "Доступно обновление: v{version} — нажмите, чтобы скачать",
+        "legal_docs": "Лицензии и право",
+        "legal_title": "Лицензии, EULA и конфиденциальность",
+        "legal_hint": "←/→ документы  ·  ↑/↓/колесо прокрутка  ·  Esc — назад",
+    },
+    "Español": {
+        "update_available": "Actualización disponible: v{version} — haz clic para descargar",
+        "legal_docs": "Licencias y aspectos legales",
+        "legal_title": "Licencias, EULA y privacidad",
+        "legal_hint": "←/→ documentos  ·  ↑/↓/rueda desplazarse  ·  Esc — atrás",
+    },
+    "Deutsch": {
+        "update_available": "Update verfügbar: v{version} — klicken zum Herunterladen",
+        "legal_docs": "Lizenzen & Rechtliches",
+        "legal_title": "Lizenzen, EULA & Datenschutz",
+        "legal_hint": "←/→ Dokumente  ·  ↑/↓/Rad blättern  ·  Esc — zurück",
+    },
+    "Français": {
+        "update_available": "Mise à jour disponible : v{version} — cliquez pour télécharger",
+        "legal_docs": "Licences et mentions légales",
+        "legal_title": "Licences, EULA et confidentialité",
+        "legal_hint": "←/→ documents  ·  ↑/↓/molette défiler  ·  Échap — retour",
+    },
+}
+for _language, _labels in _UPDATE_LEGAL_TRANSLATIONS.items():
+    translations[_language].update(_labels)
+
+
 
 def draw_logo():
     atom_surface = logo_font.render("ATO", True, COLOR_ORANGE)
@@ -583,11 +642,8 @@ def activate_menu_option(index):
 
     if index == 3:
         language = LANGUAGES[APP_SETTINGS["lang_idx"]]
-        text = dict(translations[language])
-        text["stats_title"] = text["last_session_stats"]
-        engine.fade_menu_out(screen)
-        result = engine.stats_dialog(screen, settings_font, settings_font, text, APP_STATS, fade_in=True)
-        return "BACK" if result != "EXIT" else "EXIT"
+        result = additional_content_menu(screen, translations[language])
+        return result if result in ("EXIT", "BACK") else "BACK"
 
     language = LANGUAGES[APP_SETTINGS["lang_idx"]]
     return False if engine.confirm_dialog(
@@ -598,6 +654,171 @@ def activate_menu_option(index):
     ) else "BACK"
 
 
+def _wrap_text(text, font, max_width):
+    words = text.split()
+    lines = []
+    current = ""
+    for word in words:
+        candidate = f"{current} {word}".strip()
+        if current and font.size(candidate)[0] > max_width:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    if current:
+        lines.append(current)
+    return lines
+
+
+def _legal_documents():
+    root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    docs = []
+    for name in ("EULA.txt", "PRIVACY.md", "LICENSE", "CREDITS.md"):
+        path = root / name
+        try:
+            content = path.read_text(encoding="utf-8")
+        except OSError:
+            content = f"[{name} is not available in this build]"
+        docs.append((name, content))
+    return docs
+
+
+def legal_viewer(screen, text):
+    """In-game reader for EULA / Privacy Policy / License / Credits."""
+    docs = _legal_documents()
+    body_font = pygame.font.Font(_menu_font_path("regular"), 18)
+    title_font = engine.load_display_font(30)
+    small = pygame.font.Font(_menu_font_path("regular"), 15)
+    line_h = 25
+    index = 0
+    scroll = 0
+
+    clock = pygame.time.Clock()
+    pygame.mouse.set_visible(True)
+    while True:
+        width, height = screen.get_size()
+        index %= len(docs)
+        body_width = width - 140
+        name, body_text = docs[index]
+        # Re-wrap for the current window width (cheap enough for these docs).
+        lines = []
+        for raw in body_text.splitlines():
+            if not raw.strip():
+                lines.append("")
+            else:
+                lines.extend(_wrap_text(raw, body_font, body_width))
+        panel = pygame.Rect(44, 128, width - 88, height - 128 - 62)
+        visible = max(1, (panel.height - 24) // line_h)
+        max_scroll = max(0, len(lines) - visible)
+        scroll = max(0, min(scroll, max_scroll))
+
+        screen.fill((16, 16, 22))
+        title = title_font.render(text["legal_title"], True, (238, 200, 120))
+        screen.blit(title, (44, 22))
+
+        tab_x = 44
+        tab_rects = []
+        for tab_index, (doc_name, _) in enumerate(docs):
+            label = small.render(doc_name, True, (24, 20, 12) if tab_index == index else (205, 208, 218))
+            rect = pygame.Rect(tab_x, 74, label.get_width() + 30, 32)
+            pygame.draw.rect(
+                screen,
+                (212, 145, 60) if tab_index == index else (40, 42, 54),
+                rect,
+                border_radius=8,
+            )
+            screen.blit(label, (rect.x + 15, rect.y + 8))
+            tab_rects.append(rect)
+            tab_x += rect.width + 10
+
+        pygame.draw.rect(screen, (26, 27, 36), panel, border_radius=10)
+        pygame.draw.rect(screen, (58, 58, 72), panel, 1, border_radius=10)
+        previous_clip = screen.get_clip()
+        screen.set_clip(panel.inflate(-14, -10))
+        line_y = panel.y + 14
+        for line in lines[scroll:scroll + visible]:
+            rendered = body_font.render(line, True, (225, 225, 230))
+            screen.blit(rendered, (panel.x + 18, line_y))
+            line_y += line_h
+        screen.set_clip(previous_clip)
+
+        if max_scroll:
+            track = pygame.Rect(panel.right - 8, panel.y + 10, 4, panel.height - 20)
+            pygame.draw.rect(screen, (48, 48, 60), track, border_radius=2)
+            thumb_h = max(24, int(track.height * visible / len(lines)))
+            thumb_y = track.y + int((track.height - thumb_h) * (scroll / max_scroll))
+            pygame.draw.rect(screen, (212, 145, 60), pygame.Rect(track.x, thumb_y, 4, thumb_h), border_radius=2)
+
+        hint = small.render(text["legal_hint"], True, (150, 152, 160))
+        screen.blit(hint, (44, height - 32))
+        pygame.display.flip()
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return "EXIT"
+            if event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
+                    return "BACK"
+                elif event.key in (pygame.K_LEFT, pygame.K_a):
+                    index = (index - 1) % len(docs)
+                    scroll = 0
+                elif event.key in (pygame.K_RIGHT, pygame.K_d):
+                    index = (index + 1) % len(docs)
+                    scroll = 0
+                elif event.key == pygame.K_UP:
+                    scroll -= 1
+                elif event.key == pygame.K_DOWN:
+                    scroll += 1
+                elif event.key == pygame.K_PAGEUP:
+                    scroll -= visible
+                elif event.key == pygame.K_PAGEDOWN:
+                    scroll += visible
+                elif event.key == pygame.K_HOME:
+                    scroll = 0
+                elif event.key == pygame.K_END:
+                    scroll = max_scroll
+            elif event.type == pygame.MOUSEWHEEL:
+                scroll -= event.y * 2
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                for tab_index, rect in enumerate(tab_rects):
+                    if rect.collidepoint(event.pos) and tab_index != index:
+                        index = tab_index
+                        scroll = 0
+                        break
+        clock.tick(60)
+
+
+def additional_content_menu(screen, text):
+    """Submenu behind “Additional Content”: stats + legal documents."""
+    while True:
+        choice, _ = engine.selection_menu(
+            screen,
+            text["additional_content"],
+            [text["stats"], text["legal_docs"]],
+            settings_font,
+            settings_font,
+            text["back"],
+            APP_SETTINGS,
+        )
+        if choice == "EXIT":
+            return "EXIT"
+        if choice == "BACK":
+            return "BACK"
+        if choice == 0:
+            stats_text = dict(text)
+            stats_text["stats_title"] = text["last_session_stats"]
+            engine.fade_menu_out(screen)
+            result = engine.stats_dialog(
+                screen, settings_font, settings_font, stats_text, APP_STATS, fade_in=True
+            )
+            if result == "EXIT":
+                return "EXIT"
+        elif choice == 1:
+            result = legal_viewer(screen, text)
+            if result == "EXIT":
+                return "EXIT"
+
+
 def main():
     global screen, WIDTH, HEIGHT
     selected_index = 0
@@ -605,9 +826,14 @@ def main():
     clock = pygame.time.Clock()
     needs_fade_in = False
 
+    _UPDATE_CHECKER.start()
     try:
+        music_enabled = APP_SETTINGS.get("music_volume", 20) > 0
+        if not play_splash_screens(screen, LANGUAGES[APP_SETTINGS.get("lang_idx", 1)], music_enabled=music_enabled):
+            return
         if not play_intro_videos(screen):
             return
+        load_and_play_menu_music()
         while True:
             language = LANGUAGES[APP_SETTINGS["lang_idx"]]
             text = translations[language]
@@ -633,6 +859,31 @@ def main():
                 rendered = menu_font.render(option, True, color)
                 screen.blit(rendered, (50, rects[index].y))
 
+            update_version = _UPDATE_CHECKER.available_version()
+            update_rect = None
+            if update_version:
+                update_label = text["update_available"].format(version=update_version)
+                label_surface = update_font.render(update_label, True, (255, 214, 110))
+                pad_x, pad_y = 20, 12
+                rect_w = label_surface.get_width() + pad_x * 2
+                rect_h = label_surface.get_height() + pad_y * 2
+                update_rect = pygame.Rect((WIDTH - rect_w) // 2, HEIGHT - rect_h - 26, rect_w, rect_h)
+                hovered_update = update_rect.collidepoint(mouse_pos)
+                pygame.draw.rect(
+                    screen,
+                    (64, 48, 14) if hovered_update else (36, 29, 12),
+                    update_rect,
+                    border_radius=12,
+                )
+                pygame.draw.rect(
+                    screen,
+                    (232, 174, 74) if hovered_update else (128, 100, 44),
+                    update_rect,
+                    2,
+                    border_radius=12,
+                )
+                screen.blit(label_surface, (update_rect.x + pad_x, update_rect.y + pad_y))
+
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     return
@@ -644,6 +895,10 @@ def main():
                     save_settings(APP_SETTINGS)
 
                 if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                    if update_rect is not None and update_rect.collidepoint(event.pos):
+                        engine.play_menu_sound("click")
+                        webbrowser.open(_UPDATE_CHECKER.release_url or _RELEASES_URL)
+                        continue
                     for index, rect in enumerate(hitboxes):
                         if rect.collidepoint(event.pos):
                             selected_index = index

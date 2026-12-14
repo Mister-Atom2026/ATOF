@@ -7,13 +7,17 @@ characters/*_portraits_128x128 за тегом емоції.
 
 from __future__ import annotations
 
+import math
 import os
+import random
 from dataclasses import dataclass
 from typing import Callable, Iterable, Mapping, Sequence
 
 import pygame
 
 import constants
+from mission_i18n import build_scripts, mission_text
+
 
 
 # Точні теги емоцій, які використовуються у сценарії.
@@ -24,55 +28,22 @@ EMOTION_INDEX = {
     "confused": 13, "thoughtful": 14, "sleepy": 15,
 }
 
-NAMES = {"atom": "Атом", "copper": "Мідь", "cesium": "Цезій", "platinum": "Платина"}
+# (speaker, emotion, text) — dialogue text is looked up in mission_i18n per
+# language; the tuples below are the Ukrainian originals, kept as module
+# constants for backwards compatibility (tests, saves).
+_SCRIPTS = {
+    lang: build_scripts(lang)
+    for lang in ("Українська", "English", "Русский", "Español", "Deutsch", "Français")
+}
+_KIND_BY_ID = {
+    id(script): kind
+    for scripts in _SCRIPTS.values()
+    for kind, script in scripts.items()
+}
 
-# (speaker, emotion, text)
-ENTER_DIALOGUE: tuple[tuple[str, str, str], ...] = (
-    ("atom", "smiling", "Ну ти й швидко встигла натягнути куртку й вискочити на вулицю."),
-    ("atom", "ironic", "Навіть комір не поправила, а на шині досі червоний слід від моїх рук."),
-    ("atom", "cheerful", "П'ять хвилин тому в тебе тремтіли коліна, горіла вся спина й збивався подих, а тепер уже стоїш із цигаркою, ніби нічого не було."),
-    ("copper", "laughing", "Ой, не лести собі так, коханий — коліна в мене тремтіли тільки від сміху, бо ти здувся швидше, ніж я встигла стягнути з себе куртку!"),
-    ("copper", "ironic", "На вулиці ходиш такий важливий і небезпечний, а в спальні влаштував суцільний «фальстарт» на тридцять секунд і одразу впав обличчям у подушку!"),
-    ("atom", "confused", "Гей, Мідь, не перекручуй — це була просто розігрівочна партія перед основною ніччю!"),
-    ("copper", "laughing", "Ага, так і скажи, що в тебе перегоріли запобіжники на першій же хвилині, от мені й довелося вийти покурити від розчарування!"),
-    ("copper", "ironic", "Ще й простирадло так зім'яв, ніби бився там із тигром, хоча весь «бій» тривав менше, ніж заварюється чай!"),
-    ("atom", "thoughtful", "Ну тримайся, уночі я тобі пригадаю кожне слово — але зараз бачу, що ти справді чимось стривожена."),
-    ("atom", "serious", "Щось помітила біля магазину, поки ми не зачинилися в спальні?"),
-    ("copper", "suspicious", "Так, ще до твого «рекордно короткого» виступу в ліжку, біля збойового магазину крутилися якісь підозрілі типи."),
-    ("copper", "sad", "Я хотіла просто замовити піцу й дати тобі другий шанс довести, що ти хоч на щось здатен у спальні, але в мене погане передчуття."),
-    ("atom", "serious", "Зрозумів тебе, сонце — ніхто не сміє псувати наш вечір."),
-    ("atom", "thoughtful", "Зараз заскочу додому й візьму зі столу свій Узі про всяк випадок."),
-    ("copper", "ironic", "Дивись тільки, щоб твій Узі не заклинив після перших трьох патронів так само, як ти сам десять хвилин тому!"),
-    ("atom", "angry", "Дуже смішно, Мідь, чекай біля машини!"),
-    ("copper", "smiling", "Забирай Узі, спринтере — уночі подивимося, чи вистачить тебе хоча б на п'ять хвилин!"),
-)
-
-AFTER_FIGHT_DIALOGUE: tuple[tuple[str, str, str], ...] = (
-    ("atom", "serious", "Мідь, ти ціла, нічого не зачепило?"),
-    ("copper", "ironic", "Коханий, після нашого вечірнього забігу в спальні в мене й так пульс під двісті, тож ці клоуни мене навіть не розігріли."),
-    ("copper", "laughing", "Хоча мушу визнати — з Узі ти справляєшся в рази краще, ніж у ліжку, де «відстрілявся» швидше, ніж розрядив цей магазин!"),
-    ("copper", "ironic", "На асфальті прям безжальний боєць, а під ковдрою — чемпіон із передчасного фінішу, якому потім пів години потрібна реанімація!"),
-    ("atom", "angry", "Гей, Мідь, не ганьби мене при свідках — я просто економив сили на пізній вечір!"),
-    ("copper", "laughing", "Ага, так і запишемо — «перегрівся ствол» на тридцятій секунді й вибило пробки!"),
-    ("copper", "sad", "От тільки подивись на нашу тачку — весь кузов подряпали!"),
-    ("atom", "cheerful", "Залізо полагодимо на парковці біля гаража, головне — що на твоїй гарячій шкірі жодної нової подряпини... крім моєї."),
-    ("copper", "scared", "Стривай... чуєш сирени?!"),
-    ("copper", "shocked", "Нас засікли після стрілянини — тисни на газ, бо сьогодні вночі замість спальні опинимося в камері!"),
-)
-
-COMPLETE_DIALOGUE: tuple[tuple[str, str, str], ...] = (
-    ("atom", "neutral", "Усе, чисто. Машина в гаражі, хвіст скинули."),
-    ("atom", "smiling", "Тачка на місці, хвіст скинули."),
-    ("copper", "cheerful", "Оце так «тиха прогулянка» вийшла. Пішли додому, тепер ти точно винен мені подвійну піцу!"),
-    ("copper", "ironic", "Тепер ти винен мені подвійну піцу й цілу ніч без твоїх фірмових «аварійних зупинок»!"),
-    ("cesium", "laughing", "Атоме, Мідь, чули по поліцейській хвилі про стрілянину біля магазину — це у вас так пристрасть через край б'є?"),
-    ("cesium", "ironic", "Я знав, що у вас у спальні гаряче, але не думав, що аж патрульні машини по всьому району з'їдуться!"),
-    ("platinum", "serious", "Мене не цікавлять деталі вашої нестримності, Атоме."),
-    ("platinum", "ironic", "Але наступного разу тримайте свої пристрасті й сліди на шині в межах власної спальні, а не на міських вулицях."),
-    ("atom", "smiling", "Домовилися, Платино, якраз туди ми зараз і повертаємося реабілітуватися."),
-    ("copper", "laughing", "Ага, вечір тільки починається — і цього разу тридцятьма секундами та однією цигаркою ти, коханий, точно не відбудешся!"),
-    ("cesium", "cheerful", "Ну, тоді не заважаємо — вдалого вам «другого раунду», голуб'ята!"),
-)
+ENTER_DIALOGUE = _SCRIPTS["Українська"]["enter"]
+AFTER_FIGHT_DIALOGUE = _SCRIPTS["Українська"]["after_fight"]
+COMPLETE_DIALOGUE = _SCRIPTS["Українська"]["complete"]
 
 
 @dataclass
@@ -138,30 +109,85 @@ class NightDeliveryMission:
         title_font: pygame.font.Font,
         done: bool = False,
         stage: int = STAGE_NOT_STARTED,
+        bandit_weapon_texture: pygame.Surface | None = None,
+        bandit_projectile_texture: pygame.Surface | None = None,
+        navigator=None,
+        companion=None,
+        language_provider=None,
     ):
+        # Reusable engine systems (smart navigation + companion brain) can be
+        # injected by the caller; otherwise they are built lazily below.
+        # ``language_provider`` returns the current game language name
+        # (e.g. "Українська"); defaults to Ukrainian for standalone use/tests.
+        self._navigator = navigator
+        self._companion = companion
+        self._language_provider = language_provider or (lambda: "Українська")
         self.copper_sprite = copper_sprite
         self._bandit_factory = bandit_factory
         self._create_projectile = create_projectile
         self.game_font = game_font
         self.small_font = small_font
         self.title_font = title_font
+        self.bandit_weapon_texture = bandit_weapon_texture
+        self.bandit_projectile_texture = bandit_projectile_texture
         self.done = bool(done)
         self.stage = int(stage)
         if self.done:
             self.stage = self.STAGE_DONE
-        self.copper_pos = pygame.Vector2(constants.HOUSE_ENTRY_SPOT)
         self.roadside_pos = pygame.Vector2(constants.NIGHT_DELIVERY_ROADSIDE_POS)
         self.garage_pos = pygame.Vector2(constants.NIGHT_DELIVERY_GARAGE_POS)
         self.dialogue: tuple[tuple[str, str, str], ...] | None = None
         self.dialogue_index = 0
+        self._dialogue_kind: str | None = None
         self.bandits: list[object] = []
-        self.bandit_positions = tuple(
-            pygame.Vector2(point) for point in constants.NIGHT_DELIVERY_BANDIT_POSITIONS
+        self.bandit_spawn_center = pygame.Vector2(
+            constants.NIGHT_DELIVERY_BANDIT_SPAWN_CENTER
         )
+        self.bandit_spawn_radius = float(
+            constants.NIGHT_DELIVERY_BANDIT_SPAWN_RADIUS
+        )
+        self.bandit_spawn_count = int(constants.NIGHT_DELIVERY_BANDIT_COUNT)
+        self.bandit_min_separation = float(
+            constants.NIGHT_DELIVERY_BANDIT_MIN_SEPARATION
+        )
+        self._rng = random.Random()
+        self._bandits_prepared = False
         self.uzi_taken = False
         self._ambush_cleared = False
         self._pending_reward = False
         self._portraits: dict[tuple[str, str], pygame.Surface] = {}
+
+    @property
+    def navigator(self):
+        """Reusable engine navigator (direct movement + local A*)."""
+        if self._navigator is None:
+            # Lazy import avoids a module-level cycle: engine imports the mission.
+            import engine as _engine
+
+            self._navigator = _engine.WorldNavigator()
+        return self._navigator
+
+    @property
+    def companion(self):
+        """Reusable engine companion brain, seeded at Copper's start point."""
+        # Always use the injected companion; never create a duplicate.
+        return self._companion
+
+    @property
+    def copper_pos(self) -> pygame.Vector2:
+        return self.companion.pos
+
+    @copper_pos.setter
+    def copper_pos(self, value) -> None:
+        self.companion.pos.update(value)
+
+    @property
+    def copper_in_car(self) -> bool:
+        return self.companion.in_car
+
+    @copper_in_car.setter
+    def copper_in_car(self, value: bool) -> None:
+        self.companion.in_car = bool(value)
 
     # ---------- persistence ----------
 
@@ -187,11 +213,39 @@ class NightDeliveryMission:
         portrait = self._portraits.get(key)
         if portrait is None:
             portrait = pygame.image.load(portrait_path(character, emotion)).convert_alpha()
+            # Trim transparent padding so every face fills the same frame.
+            bounds = portrait.get_bounding_rect(min_alpha=1)
+            if bounds.width > 0 and bounds.height > 0 and bounds.size != portrait.get_size():
+                portrait = portrait.subsurface(bounds).copy()
             portrait = pygame.transform.smoothscale(portrait, (128, 128))
             self._portraits[key] = portrait
         return portrait
 
-    def _start_dialogue(self, lines: Sequence[tuple[str, str, str]]) -> None:
+    # ---------- localization ----------
+
+    def _lang(self) -> str:
+        try:
+            lang = self._language_provider()
+        except Exception:
+            lang = None
+        return lang if lang in _SCRIPTS else "English"
+
+    def _tr(self, key: str) -> str:
+        return mission_text(self._lang(), key)
+
+    def _character_name(self, speaker: str) -> str:
+        return self._tr(f"name_{speaker}")
+
+    def _start_dialogue(
+        self,
+        lines: Sequence[tuple[str, str, str]],
+        kind: str | None = None,
+    ) -> None:
+        if kind is None:
+            kind = _KIND_BY_ID.get(id(lines))
+        if kind is not None:
+            lines = _SCRIPTS[self._lang()][kind]
+        self._dialogue_kind = kind
         self.dialogue = tuple(lines)
         self.dialogue_index = 0
 
@@ -199,14 +253,15 @@ class NightDeliveryMission:
         self.dialogue_index += 1
         if self.dialogue_index < len(self.dialogue or ()):
             return
-        finished = self.dialogue
+        finished_kind = self._dialogue_kind
         self.dialogue = None
         self.dialogue_index = 0
-        if finished is ENTER_DIALOGUE:
+        self._dialogue_kind = None
+        if finished_kind == "enter":
             self.stage = self.STAGE_PICKUP_UZI
-        elif finished is AFTER_FIGHT_DIALOGUE:
+        elif finished_kind == "after_fight":
             self.stage = self.STAGE_CHASE
-        elif finished is COMPLETE_DIALOGUE:
+        elif finished_kind == "complete":
             self.done = True
             self.stage = self.STAGE_DONE
             self._pending_reward = True
@@ -264,34 +319,85 @@ class NightDeliveryMission:
         weapons,
         col_mask=None,
         shot_sound=None,
+        npc_cars=None,
     ) -> None:
         if self.done or self.dialogue is not None:
             return
         player_pos = car.pos if in_car else atom.pos
+        npc_cars = npc_cars or []
+
+        # Copper is a companion only after the mission has started. Before the
+        # intro dialogue she waits at the garage so her map marker stays put.
+        if self.stage != self.STAGE_NOT_STARTED:
+            self._update_copper_ai(dt, atom, car, in_car, col_mask, npc_cars)
 
         if self.stage == self.STAGE_DRIVE:
+            # Prepare the ambush as soon as the drive leg begins, long before
+            # the player reaches the gun shop. Positions are collision-checked.
+            if not self._bandits_prepared:
+                self._prepare_bandits(col_mask, player_pos, npc_cars)
             if in_car and car.pos.distance_to(self.roadside_pos) < 90:
-                self._spawn_bandits()
                 self.stage = self.STAGE_AMBUSH
             return
 
         if self.stage == self.STAGE_AMBUSH:
-            for bandit in self.bandits:
+            for index, bandit in enumerate(self.bandits):
                 if not getattr(bandit, "is_alive", False):
                     continue
-                bandit.fire_cooldown = max(0.0, bandit.fire_cooldown - dt)
-                if bandit.fire_cooldown <= 0.0 and bandit.pos.distance_to(player_pos) < 650:
-                    projectile = self._create_projectile(
-                        bandit.pos, player_pos, "police", speed=17.0, damage=12.0
-                    )
-                    if projectile is not None:
-                        projectiles.append(projectile)
-                        bandit.fire_cooldown = 60.0
-                        if shot_sound is not None:
-                            try:
-                                shot_sound.play()
-                            except Exception:
-                                pass
+                
+                # Update bandit with full physics and combat AI
+                bandit.update(
+                    dt=dt,
+                    target_position=player_pos,
+                    col_mask=col_mask,
+                    pursue=True,
+                    vehicles=npc_cars,
+                    navigator=self.navigator,
+                    player_in_car=in_car,
+                    player_car=car if in_car else None,
+                )
+                
+                # Update aim vector for drawing/shooting
+                bandit_to_player = player_pos - bandit.pos
+                dist_to_player = bandit_to_player.length()
+                if dist_to_player > 0.001:
+                    bandit.aim_vector = pygame.Vector2(bandit_to_player)
+
+                has_los = self._line_clear(bandit.pos, player_pos, col_mask)
+
+                # Magazine + reload cycle handled in bandit.update()
+                # Shooting logic
+                if bandit.fire_cooldown > 0.0:
+                    continue
+
+                ammo = int(getattr(bandit, "ammo", 30))
+                if ammo <= 0:
+                    bandit.ammo = 0
+                    bandit.is_reloading = True
+                    bandit.reload_timer = 1.75
+                    continue
+                if dist_to_player >= 700 or not has_los:
+                    continue
+                projectile = self._create_projectile(
+                    bandit.pos,
+                    player_pos,
+                    "police",
+                    speed=29.0,
+                    damage=18.0,
+                    texture=self.bandit_projectile_texture,
+                )
+                if projectile is not None:
+                    projectiles.append(projectile)
+                    bandit.fire_cooldown = 0.22
+                    bandit.ammo = ammo - 1
+                    if bandit.ammo <= 0:
+                        bandit.is_reloading = True
+                        bandit.reload_timer = 1.75
+                    if shot_sound is not None:
+                        try:
+                            shot_sound.play()
+                        except Exception:
+                            pass
 
             remaining: list = []
             for projectile in projectiles:
@@ -325,16 +431,194 @@ class NightDeliveryMission:
                 self._start_dialogue(COMPLETE_DIALOGUE)
             return
 
-    def _spawn_bandits(self) -> None:
+    def _update_copper_ai(
+        self,
+        dt: float,
+        atom,
+        car,
+        in_car: bool,
+        col_mask,
+        vehicles=None,
+    ) -> None:
+        """Delegate companion movement to the reusable engine brain."""
+        vehicles = vehicles or []
+        self.companion.update(
+            dt, atom, car, in_car, self.navigator, col_mask, vehicles
+        )
+
+    # Collision/navigation helpers live in engine.WorldNavigator so future
+    # missions and NPCs can reuse them. These thin delegates keep the mission
+    # logic readable and preserve the existing internal API.
+    def _position_walkable(self, pos, col_mask) -> bool:
+        return self.navigator.position_walkable(pos, col_mask)
+
+    def _can_stand(self, pos, col_mask, radius: int = 8) -> bool:
+        return self.navigator.can_stand(pos, col_mask, radius)
+
+    def _line_clear(self, start, end, col_mask, step: float = 10.0) -> bool:
+        return self.navigator.line_clear(start, end, col_mask, step)
+
+    def _move_point(self, start, delta, col_mask) -> pygame.Vector2:
+        return self.navigator.move_point(start, delta, col_mask)
+
+    def _move_actor(self, actor, delta, col_mask) -> None:
+        self.navigator.move_actor(actor, delta, col_mask)
+
+    def _find_walkable_position(self, pos, col_mask) -> pygame.Vector2:
+        return self.navigator.find_walkable_position(pos, col_mask)
+
+    def _smart_step(
+        self,
+        pos,
+        goal,
+        speed: float,
+        dt: float,
+        col_mask,
+        state: dict,
+        *,
+        tolerance: float = 18.0,
+    ) -> pygame.Vector2:
+        return self.navigator.smart_step(
+            pos, goal, speed, dt, col_mask, state, tolerance=tolerance
+        )
+
+    def _plan_path(self, start, goal, col_mask) -> list[pygame.Vector2]:
+        return self.navigator.plan_path(start, goal, col_mask)
+
+    def _pick_bandit_spawn(
+        self,
+        existing: Sequence[pygame.Vector2],
+        col_mask,
+        player_pos=None,
+        vehicles=None,
+    ) -> pygame.Vector2 | None:
+        """Find a free point on the sidewalk by the gun shop entrance.
+
+        Bandits always spawn on walkable sidewalk ground (never on the road,
+        never inside walls) in a disk around ``GUNSHOP_POS`` — the exact
+        entrance the mission objective and radar marker point at. Separation
+        between bandits and distance from the player are preferred but get
+        progressively relaxed so that exactly
+        ``NIGHT_DELIVERY_BANDIT_COUNT`` bandits always spawn.
+        """
+        vehicles = vehicles or []
+        center = self.bandit_spawn_center  # GUNSHOP_POS — gun shop entrance
+        radius = max(1.0, self.bandit_spawn_radius)
+        separation = self.bandit_min_separation
+
+        def acceptable(candidate, min_separation: float, min_player_dist: float) -> bool:
+            # Walls are a hard constraint, always.
+            if not self._can_stand(candidate, col_mask, radius=12):
+                return False
+            # Sidewalk only: never on the road.
+            if self._is_on_road(candidate, col_mask):
+                return False
+            if self._collides_with_vehicles(candidate, vehicles):
+                return False
+            if any(candidate.distance_to(other) < min_separation for other in existing):
+                return False
+            if (
+                player_pos is not None
+                and candidate.distance_to(player_pos) < min_player_dist
+            ):
+                return False
+            return True
+
+        # Gun shop entrance faces south-west; the sidewalk side is the
+        # north/east sector. Bias the random sampling toward it, but relax
+        # into the full circle if the sector is exhausted.
+        sector = (-math.pi / 4, 3 * math.pi / 4)
+        for min_sep, player_dist in (
+            (separation, 56.0),
+            (separation * 0.6, 36.0),
+            (separation * 0.3, 0.0),
+            (0.0, 0.0),
+        ):
+            for _ in range(240):
+                angle = self._rng.uniform(*sector)
+                distance = radius * math.sqrt(self._rng.random())
+                candidate = center + pygame.Vector2(
+                    math.cos(angle), math.sin(angle)
+                ) * distance
+                if acceptable(candidate, min_sep, player_dist):
+                    return candidate
+
+        # Deterministic ring scan over the whole circle (sidewalk only).
+        for min_sep in (separation * 0.5, 0.0):
+            for ring in range(8, int(radius) + 1, 6):
+                for step in range(0, 360, 10):
+                    angle_rad = math.radians(step)
+                    candidate = center + pygame.Vector2(
+                        math.cos(angle_rad), math.sin(angle_rad)
+                    ) * ring
+                    if acceptable(candidate, min_sep, 0.0):
+                        return candidate
+        return None
+
+    def _is_on_road(self, pos, col_mask) -> bool:
+        """Check if position is on yellow road pixels."""
+        if col_mask is None:
+            return False
+        try:
+            x, y = int(pos.x), int(pos.y)
+            if not col_mask.get_rect().collidepoint(x, y):
+                return False
+            pixel = col_mask.get_at((x, y))
+            r, g, b = pixel.r, pixel.g, pixel.b
+            # Yellow road (255, 242, 0)
+            return r > 240 and g > 230 and b < 30
+        except Exception:
+            return False
+
+    def _collides_with_vehicles(self, pos, vehicles) -> bool:
+        """Check if position collides with any vehicle."""
+        for vehicle in vehicles:
+            if not getattr(vehicle, "is_alive", True):
+                continue
+            try:
+                vw, vh = 96, 48
+                rel = pos - vehicle.pos
+                angle_rad = math.radians(-vehicle.angle)
+                local_x = rel.x * math.cos(angle_rad) - rel.y * math.sin(angle_rad)
+                local_y = rel.x * math.sin(angle_rad) + rel.y * math.cos(angle_rad)
+                margin = 16  # Bandit collision radius + margin
+                if abs(local_x) < (vw / 2 + margin) and abs(local_y) < (vh / 2 + margin):
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def _prepare_bandits(self, col_mask=None, player_pos=None, vehicles=None) -> None:
+        """Spawn the ambush early on the sidewalk before the gun shop entrance."""
+        vehicles = vehicles or []
+        positions: list[pygame.Vector2] = []
+        for _ in range(self.bandit_spawn_count):
+            spot = self._pick_bandit_spawn(positions, col_mask, player_pos, vehicles)
+            if spot is None:
+                break
+            positions.append(spot)
         self.bandits = [
-            self._bandit_factory((pos.x, pos.y)) for pos in self.bandit_positions
+            self._bandit_factory((pos.x, pos.y)) for pos in positions
         ]
         self._ambush_cleared = False
+        for index, bandit in enumerate(self.bandits):
+            bandit.home = pygame.Vector2(bandit.pos)
+            bandit.nav = {"path": [], "goal": None, "timer": 0.0}
+            bandit.ammo = 30
+            bandit.magazine_size = 30
+            bandit.fire_cooldown = 0.4 + index * 0.15
+            bandit.is_reloading = False
+            bandit.reload_timer = 0.0
+            if self.bandit_weapon_texture is not None:
+                bandit.weapon_texture = self.bandit_weapon_texture
+        self._bandits_prepared = True
 
     # ---------- markers and drawing ----------
 
-    def markers(self) -> Iterable[MissionMarker]:
+    def markers(self, game_state: str = "CITY") -> Iterable[MissionMarker]:
         if self.done:
+            return ()
+        if game_state == "HOUSE" and self.stage != self.STAGE_PICKUP_UZI:
             return ()
         if self.stage == self.STAGE_NOT_STARTED:
             return (
@@ -343,29 +627,38 @@ class NightDeliveryMission:
                     position=tuple(self.copper_pos),
                     label_default=constants.QUEST_MARKER_LETTERS["copper"],
                     kind="ally",
-                    color=(255, 180, 40),
+                    color=(217, 119, 54),
                     radius=12,
                 ),
             )
         if self.stage == self.STAGE_PICKUP_UZI:
+            inside_house = game_state == "HOUSE"
             return (
                 MissionMarker(
                     id="mission.night_delivery.house_uzi",
-                    position=tuple(constants.HOUSE_UZI_POS),
-                    label_default="Узі",
-                    kind="pickup",
-                    color=(120, 220, 150),
+                    position=tuple(
+                        constants.HOUSE_UZI_POS
+                        if inside_house else constants.HOUSE_ENTRY_SPOT
+                    ),
+                    label_default=self._tr("marker_uzi" if inside_house else "marker_objective"),
+                    kind="objective",
+                    color=(255, 112, 0),
                     radius=11,
                 ),
             )
         if self.stage == self.STAGE_DRIVE:
+            # Two-level navigation: outside -> gun shop entrance; inside -> exact target
+            inside_gunshop = game_state == "GUNSHOP"
             return (
                 MissionMarker(
                     id="mission.night_delivery.roadside",
-                    position=tuple(self.roadside_pos),
-                    label_default="Магазин",
+                    position=tuple(
+                        constants.GUNSHOP_POS
+                        if not inside_gunshop else self.roadside_pos
+                    ),
+                    label_default=self._tr("marker_shop"),
                     kind="destination",
-                    color=(255, 150, 30),
+                    color=(255, 214, 0),
                     radius=12,
                 ),
             )
@@ -387,7 +680,7 @@ class NightDeliveryMission:
                 MissionMarker(
                     id="mission.night_delivery.garage",
                     position=tuple(self.garage_pos),
-                    label_default="Гараж",
+                    label_default=self._tr("marker_garage"),
                     kind="destination",
                     color=(240, 210, 60),
                     radius=12,
@@ -399,20 +692,19 @@ class NightDeliveryMission:
         """Малює Міді біля дому, бандитів та маркери у світові координатах."""
         if self.done:
             return
-        if self.stage == self.STAGE_NOT_STARTED:
+        if not self.copper_in_car:
             center = (
                 round(self.copper_pos.x + offset_x),
                 round(self.copper_pos.y + offset_y),
             )
-            pygame.draw.ellipse(
-                screen, (255, 170, 40, 120),
-                pygame.Rect(center[0] - 26, center[1] + 12, 52, 16), 2,
-            )
-            sprite = pygame.transform.scale(self.copper_sprite, (48, 48))
-            screen.blit(sprite, sprite.get_rect(center=center))
-            label = constants.QUEST_MARKER_LETTERS["copper"]
-            text = self.title_font.render(label, True, (255, 180, 40))
-            screen.blit(text, text.get_rect(center=(center[0], center[1] - 42)))
+            # Render Copper exactly like the player: 16x16 sprite (1:1 base),
+            # rotated with the same convention (atom_angle = atan2 - pi/2).
+            sprite = self.copper_sprite
+            if sprite.get_size() != (16, 16):
+                sprite = pygame.transform.scale(sprite, (16, 16))
+            render_angle = getattr(self.companion, "render_angle", 180.0)
+            rotated = pygame.transform.rotate(sprite, render_angle)
+            screen.blit(rotated, rotated.get_rect(center=center))
         for bandit in self.bandits:
             if getattr(bandit, "is_alive", False):
                 bandit.draw(screen, offset_x, offset_y)
@@ -431,13 +723,16 @@ class NightDeliveryMission:
         portrait = pygame.transform.smoothscale(self._portrait(speaker, emotion), (128, 128))
         screen.blit(portrait, (panel.x + 16, panel.y + 28))
         text_x = panel.x + 160
-        header = self.game_font.render(f"{NAMES[speaker]} · {emotion}", True, (212, 91, 18))
-        screen.blit(header, (text_x, panel.y + 20))
+        # Speaker banner: localized character name only — the emotion tag is
+        # used solely to pick the portrait and is never shown in the UI.
+        speaker_name = self._character_name(speaker).upper()
+        header = self.title_font.render(speaker_name, True, (212, 91, 18))
+        screen.blit(header, (text_x, panel.y + 16))
         lines = _wrap(text, self.game_font, panel.width - 190)
         for index, line in enumerate(lines[:3]):
             screen.blit(
                 self.game_font.render(line, True, (245, 248, 252)),
                 (text_x, panel.y + 62 + index * 32),
             )
-        hint = self.small_font.render("E / Enter — далі", True, (170, 180, 195))
+        hint = self.small_font.render(self._tr("hint_continue"), True, (170, 180, 195))
         screen.blit(hint, (panel.right - hint.get_width() - 18, panel.bottom - 24))
