@@ -925,6 +925,10 @@ class CompanionAI:
     def exit_position(self, car, navigator, col_mask, vehicles=()) -> pygame.Vector2:
         return self._find_passenger_door_pos(car, col_mask, vehicles)
 
+    def _check_vehicle_collision_on_segment(self, start_pos, end_pos, vehicles) -> bool:
+        """Check if segment intersects any vehicle collision box."""
+        return WorldNavigator._segment_blocked_by_vehicles(start_pos, end_pos, vehicles)
+
     def _transition_state(self, new_state: str) -> None:
         """Handle state transitions with side effects."""
         if new_state == self._state:
@@ -11832,8 +11836,12 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                             alpha=alpha,
                         )
                 
+                # Mission-active guard: only run companion/GPS logic after mission is started
+                mission_active = (night_delivery is not None and 
+                                  night_delivery.stage != night_delivery.STAGE_NOT_STARTED)
+                
                 # Draw "Return to Companion" prompt when player is too far from companion
-                if (not in_car and night_delivery is not None and 
+                if (mission_active and not in_car and night_delivery is not None and 
                     hasattr(night_delivery, 'companion') and 
                     night_delivery.companion is not None):
                     companion = night_delivery.companion
@@ -11856,7 +11864,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                 if not hasattr(night_delivery, '_prev_gps_override'):
                     night_delivery._prev_gps_override = False
                 
-                gps_override_active = (night_delivery is not None and 
+                gps_override_active = (mission_active and night_delivery is not None and 
                     hasattr(night_delivery, 'companion') and 
                     night_delivery.companion is not None and
                     getattr(night_delivery.companion, '_gps_override_active', False) and
