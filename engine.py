@@ -58,6 +58,107 @@ def collision_obstacles(npc_cars, parked_cars=None, current_car=None):
     return obstacles
 
 
+# NPC body collision radius (for hard collision between all NPCs and player)
+NPC_BODY_RADIUS = 18.0
+NPC_BODY_DIAMETER = NPC_BODY_RADIUS * 2  # 36px
+
+
+def resolve_npc_collisions(
+    player,
+    npcs: list,
+    col_mask,
+    dt: float,
+    *,
+    push_strength: float = 0.5,
+) -> None:
+    """Resolve hard collisions between player and all NPCs, and between NPCs themselves.
+    
+    For all pairs (player, NPC) and (NPC, NPC) with body radius 18px:
+    - If distance < 36px, push them apart along normal by (36 - dist) * 0.5
+    - Check walls so nobody clips through geometry
+    
+    Args:
+        player: Player object with .pos (Vector2)
+        npcs: List of NPC objects with .pos (Vector2) and .is_alive attribute
+        col_mask: Collision mask for wall checking
+        dt: Delta time for frame-rate independent push
+        push_strength: Multiplier for push force (default 0.5)
+    """
+    if not npcs:
+        return
+    
+    # Collect all entities with positions
+    entities = []
+    if player and hasattr(player, 'pos'):
+        entities.append(('player', player))
+    for npc in npcs:
+        if getattr(npc, 'is_alive', True) and hasattr(npc, 'pos'):
+            entities.append(('npc', npc))
+    
+    # Check all pairs
+    for i in range(len(entities)):
+        type_a, ent_a = entities[i]
+        for j in range(i + 1, len(entities)):
+            type_b, ent_b = entities[j]
+            
+            # Skip if either is dead/inactive
+            if not getattr(ent_a, 'is_alive', True) or not getattr(ent_b, 'is_alive', True):
+                continue
+            
+            pos_a = pygame.Vector2(ent_a.pos)
+            pos_b = pygame.Vector2(ent_b.pos)
+            delta = pos_a - pos_b
+            dist = delta.length()
+            
+            if dist < 1e-6:
+                # Entities on top of each other - push in random direction
+                angle = random.uniform(0, 2 * math.pi)
+                delta = pygame.Vector2(math.cos(angle), math.sin(angle))
+                dist = 1e-6
+            
+            if dist < NPC_BODY_DIAMETER:
+                # Calculate push vector
+                push_dist = (NPC_BODY_DIAMETER - dist) * push_strength
+                normal = delta.normalize()
+                push_vec = normal * push_dist
+                
+                # Push both entities apart (half each)
+                half_push = push_vec * 0.5
+                
+                # Try to move entity A
+                new_pos_a = pos_a + half_push
+                if _can_stand_at_pos(new_pos_a, col_mask):
+                    ent_a.pos.update(new_pos_a)
+                
+                # Try to move entity B
+                new_pos_b = pos_b - half_push
+                if _can_stand_at_pos(new_pos_b, col_mask):
+                    ent_b.pos.update(new_pos_b)
+
+
+def _can_stand_at_pos(pos: pygame.Vector2, col_mask, radius: int = NPC_BODY_RADIUS) -> bool:
+    """Check if position is free from walls (using collision radius)."""
+    if col_mask is None:
+        return True
+    try:
+        x, y = int(pos.x), int(pos.y)
+        if not col_mask.get_rect().collidepoint(x, y):
+            return False
+        # Check center and 8 points around circumference
+        for angle_idx in range(8):
+            angle = angle_idx * math.tau / 8
+            check_x = int(pos.x + math.cos(angle) * radius)
+            check_y = int(pos.y + math.sin(angle) * radius)
+            if not col_mask.get_rect().collidepoint(check_x, check_y):
+                return False
+            pixel = col_mask.get_at((check_x, check_y))
+            if _is_solid_pixel(pixel):
+                return False
+        return True
+    except Exception:
+        return True
+
+
 def _has_clear_line_of_sight(start, end, col_mask):
     if col_mask is None:
         return True
@@ -538,20 +639,19 @@ class WorldNavigator:
 
 
 class CompanionAI:
-    """Reusable follow-the-player companion brain with local AI system.
+    """Reusable follow-the-player companion brain with hysteresis state machine + breadcrumbs.
 
-    Implements a local AI follower with breadcrumbs trail and local A*:
-    - Breadcrumbs: player records position every 40px into deque(maxlen=25)
-    - Follows trail via _slide_move, stops at ~60px distance behind player
-    - Local A* pathfinding in 500x500px window around player (grid step 24px)
-      throttled to once per 0.4s, triggered when obstacle blocks trail path
-    - If distance > 500px (and not in same car): companion stops and waits,
-      "Return to Copper" prompt shows with "Copper" in orange (#FF8C32)
-    - GPS/radar marker temporarily switches to companion position when far
-    - Car entry: when player in car within 220px, companion runs to passenger door
+    State machine (hysteresis):
+    - IDLE: dist < 55px, trail cleared, companion waits near player
+    - FOLLOW: dist > 85px, follows breadcrumbs trail (recorded every 40px, max 25 points)
+    - WAIT_FAR: dist > 500px, stops and waits, shows "Return to Copper" prompt,
+      GPS marker points to companion
+    - IN_CAR: riding as passenger
 
-    Physical properties match Player: 16x16 sprite (1:1 base), collision radius 4,
-    smooth rotation, wall/vehicle collision, proper car entry/exit.
+    Breadcrumbs: player records (x,y) every 40px into deque(maxlen=25).
+    Midi moves to freshest trail point with LOS via _slide_move (separate X/Y).
+    Combat assist: when < 380px to living enemies, Midi fires from base pistol
+    with smooth rotation toward target.
     """
 
     SPRITE_SIZE = 16
@@ -559,28 +659,35 @@ class CompanionAI:
     BASE_SPEED = 170.0  # px/s
     SPRINT_MULTIPLIER = 1.65
     TURN_RATE = 720.0  # deg/s
+    AIM_TURN_RATE = 540.0  # deg/s for combat aiming
     
     # Breadcrumbs trail settings
     TRAIL_MAX_POINTS = 25
     TRAIL_RECORD_DIST = 40.0  # record player position every 40px
-    FOLLOW_DIST = 60.0  # target distance behind player
     
-    # Local A* settings
-    LOCAL_ASTAR_RADIUS = 250.0  # 500x500px window = radius 250
-    LOCAL_ASTAR_GRID_STEP = 24.0  # grid step for local A*
-    LOCAL_ASTAR_INTERVAL = 0.4  # seconds between local A* calls
-    
-    # Distance thresholds
-    MAX_FOLLOW_DIST = 500.0  # beyond this, companion stops and waits
-    RESUME_FOLLOW_DIST = 450.0  # resume following when within this distance
+    # Hysteresis distance thresholds (pixels)
+    IDLE_TO_FOLLOW_DIST = 85.0   # IDLE -> FOLLOW when player gets this far
+    FOLLOW_TO_IDLE_DIST = 55.0   # FOLLOW -> IDLE when player comes this close (trail cleared)
+    MAX_FOLLOW_DIST = 500.0      # FOLLOW -> WAIT_FAR when beyond this
+    RESUME_FOLLOW_DIST = 450.0   # WAIT_FAR -> FOLLOW when within this
     
     # Car entry
     CAR_ENTRY_DIST = 220.0  # run to car when player in car within this distance
-    CAR_ENTER_DIST = 25.0  # enter car when this close to passenger door
+    CAR_ENTER_DIST = 25.0   # enter car when this close to passenger door
+    
+    # Combat assist
+    COMBAT_ASSIST_RANGE = 380.0  # help shoot enemies within this range
     
     # Companion name for "Return to..." prompt (localized)
     COMPANION_NAME_KEY = "name_copper"  # translation key for companion name
     COMPANION_ACCENT_COLOR = (255, 140, 50)  # #FF8C32 - orange/copper color
+    
+    # State enum
+    STATE_IDLE = "idle"
+    STATE_FOLLOW = "follow"
+    STATE_WAIT_FAR = "wait_far"
+    STATE_IN_CAR = "in_car"
+    STATE_CAR_ENTRY = "car_entry"
 
     def __init__(
         self,
@@ -604,10 +711,11 @@ class CompanionAI:
         
         # Physics state
         self.velocity = pygame.Vector2(0, 0)
-        self.angle = 0.0
+        self.angle = 0.0          # body angle (movement direction)
         self.move_angle = 0.0
         self.render_angle = 180.0
         self.turn_rate = self.TURN_RATE
+        self.aim_angle = 0.0      # separate aim angle for combat
         
         # Breadcrumbs trail (deque for O(1) append/pop)
         self._player_trail: collections.deque[pygame.Vector2] = collections.deque(maxlen=self.TRAIL_MAX_POINTS)
@@ -617,14 +725,18 @@ class CompanionAI:
         self._player_entered_car = False
         self._target_car = None
         
-        # Local A* state
-        self._last_local_astar_time = 0.0
-        self._local_astar_path: list[pygame.Vector2] = []
-        self._local_astar_target: pygame.Vector2 | None = None
+        # State machine
+        self._state = self.STATE_IDLE
+        self._prev_state = self.STATE_IDLE
         
-        # Distance warning state
+        # Distance warning / GPS override state
         self._is_waiting_for_player = False
         self._gps_override_active = False
+        
+        # Combat assist state
+        self._combat_target: pygame.Vector2 | None = None
+        self._combat_cooldown = 0.0
+        self._last_shot_time = 0.0
         
         # Load sprite
         self.original_image: pygame.Surface | None = None
@@ -672,7 +784,8 @@ class CompanionAI:
             return False
 
     def _slide_move(self, desired_pos, col_mask, vehicles) -> pygame.Vector2:
-        """Wall sliding with substeps so thin walls can't be skipped at high dt."""
+        """Wall sliding with substeps so thin walls can't be skipped at high dt.
+        Separate X/Y movement for robust sliding."""
         start = pygame.Vector2(self.pos)
         total = pygame.Vector2(desired_pos) - start
         distance = total.length()
@@ -687,6 +800,7 @@ class CompanionAI:
             if self._can_stand_at(current + step, col_mask, vehicles):
                 current = current + step
                 continue
+            # Separate axis sliding - try X then Y
             if step_x.length_squared() and self._can_stand_at(current + step_x, col_mask, vehicles):
                 current = current + step_x
                 continue
@@ -696,17 +810,29 @@ class CompanionAI:
             break
         return current
 
-    def _smooth_rotate(self, target_angle: float, dt: float) -> None:
+    def _smooth_rotate(self, target_angle: float, dt: float, turn_rate: float | None = None) -> None:
+        """Smoothly rotate toward target angle using shortest arc."""
+        rate = turn_rate if turn_rate is not None else self.turn_rate
         diff = (target_angle - self.angle + 180) % 360 - 180
-        max_turn = self.turn_rate * dt
+        max_turn = rate * dt
         if abs(diff) <= max_turn:
             self.angle = target_angle
         else:
             self.angle += math.copysign(max_turn, diff)
         self.angle %= 360
 
+    def _smooth_rotate_aim(self, target_angle: float, dt: float) -> None:
+        """Smoothly rotate aim angle toward target (for combat)."""
+        diff = (target_angle - self.aim_angle + 180) % 360 - 180
+        max_turn = self.AIM_TURN_RATE * dt
+        if abs(diff) <= max_turn:
+            self.aim_angle = target_angle
+        else:
+            self.aim_angle += math.copysign(max_turn, diff)
+        self.aim_angle %= 360
+
     def _update_player_trail(self, player_pos: pygame.Vector2) -> None:
-        """Record player position every TRAIL_RECORD_DIST pixels (40px)."""
+        """Record player position every TRAIL_RECORD_DIST pixels (40px) into deque."""
         if self._last_trail_pos is None:
             self._player_trail.append(pygame.Vector2(player_pos))
             self._last_trail_pos = pygame.Vector2(player_pos)
@@ -715,6 +841,11 @@ class CompanionAI:
             if dist >= self.TRAIL_RECORD_DIST:
                 self._player_trail.append(pygame.Vector2(player_pos))
                 self._last_trail_pos = pygame.Vector2(player_pos)
+
+    def _clear_trail(self) -> None:
+        """Clear the breadcrumbs trail (used when transitioning to IDLE)."""
+        self._player_trail.clear()
+        self._last_trail_pos = None
 
     def _has_line_of_sight(self, start: pygame.Vector2, end: pygame.Vector2, col_mask) -> bool:
         """Check clear line of sight between two points (no walls)."""
@@ -737,7 +868,8 @@ class CompanionAI:
         return True
 
     def _find_trail_target(self, player_pos: pygame.Vector2, col_mask, vehicles) -> pygame.Vector2 | None:
-        """Find the freshest trail point ~FOLLOW_DIST behind player with clear LOS."""
+        """Find the freshest trail point with clear LOS from companion.
+        No fixed follow distance - just the freshest reachable point."""
         if not self._player_trail:
             return None
         
@@ -747,11 +879,6 @@ class CompanionAI:
         # Search from freshest to oldest
         for i in range(len(self._player_trail) - 1, -1, -1):
             trail_point = self._player_trail[i]
-            dist_to_player = trail_point.distance_to(player_pos)
-            
-            # Must be near the follow distance (60px ± 30px)
-            if abs(dist_to_player - self.FOLLOW_DIST) > 30.0:
-                continue
             
             # Must have line of sight from companion
             if not self._has_line_of_sight(self.pos, trail_point, col_mask):
@@ -761,123 +888,15 @@ class CompanionAI:
             if not self._can_stand_at(trail_point, col_mask, vehicles):
                 continue
             
-            # Score: prefer fresher points closer to ideal follow distance
-            dist_score = 1.0 - abs(dist_to_player - self.FOLLOW_DIST) / 30.0
+            # Score: prefer fresher points (higher index = fresher)
             freshness_score = i / len(self._player_trail)
-            score = freshness_score * 0.7 + dist_score * 0.3
+            score = freshness_score
             
             if score > best_score:
                 best_score = score
                 best_target = trail_point
         
         return best_target
-
-    def _compute_local_astar(self, start: pygame.Vector2, goal: pygame.Vector2, 
-                              col_mask, vehicles, player_pos: pygame.Vector2) -> list[pygame.Vector2] | None:
-        """Compute A* path within LOCAL_ASTAR_RADIUS (500x500px window) around player.
-        
-        Uses grid step of LOCAL_ASTAR_GRID_STEP (24px) for performance.
-        Returns path as list of waypoints, or None if no path found or goal unreachable.
-        """
-        # Define local search bounds: 500x500px window centered on player
-        min_x = player_pos.x - self.LOCAL_ASTAR_RADIUS
-        max_x = player_pos.x + self.LOCAL_ASTAR_RADIUS
-        min_y = player_pos.y - self.LOCAL_ASTAR_RADIUS
-        max_y = player_pos.y + self.LOCAL_ASTAR_RADIUS
-        
-        # Snap start and goal to grid
-        grid_step = self.LOCAL_ASTAR_GRID_STEP
-        def snap_to_grid(pos: pygame.Vector2) -> tuple[int, int]:
-            return (int(round(pos.x / grid_step)) * int(grid_step),
-                    int(round(pos.y / grid_step)) * int(grid_step))
-        
-        start_grid = snap_to_grid(start)
-        goal_grid = snap_to_grid(goal)
-        
-        # Check if start/goal are within bounds
-        if not (min_x <= start.x <= max_x and min_y <= start.y <= max_y):
-            return None
-        if not (min_x <= goal.x <= max_x and min_y <= goal.y <= max_y):
-            return None
-        
-        # Check if start/goal are walkable
-        if not self._can_stand_at(start, col_mask, vehicles):
-            return None
-        if not self._can_stand_at(goal, col_mask, vehicles):
-            return None
-        
-        # Quick check: if direct LOS exists, return direct path
-        if self._has_line_of_sight(start, goal, col_mask):
-            # Also check vehicle collision along direct path
-            if not self._check_vehicle_collision_on_segment(start, goal, vehicles):
-                return [goal]
-        
-        # A* on grid
-        import heapq
-        open_set = [(0, start_grid)]
-        came_from = {}
-        g_score = {start_grid: 0}
-        f_score = {start_grid: self._heuristic(start_grid, goal_grid)}
-        
-        max_iterations = 2000  # limit for performance
-        iterations = 0
-        
-        while open_set and iterations < max_iterations:
-            iterations += 1
-            _, current = heapq.heappop(open_set)
-            
-            if current == goal_grid:
-                # Reconstruct path
-                path = []
-                while current in came_from:
-                    path.append(pygame.Vector2(current[0], current[1]))
-                    current = came_from[current]
-                path.append(start)
-                path.reverse()
-                return path[1:]  # exclude start position
-            
-            # 8-directional neighbors
-            for dx, dy in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]:
-                neighbor = (current[0] + dx * int(grid_step), current[1] + dy * int(grid_step))
-                neighbor_pos = pygame.Vector2(neighbor[0], neighbor[1])
-                
-                # Bounds check
-                if not (min_x <= neighbor[0] <= max_x and min_y <= neighbor[1] <= max_y):
-                    continue
-                
-                # Walkable check
-                if not self._can_stand_at(neighbor_pos, col_mask, vehicles):
-                    continue
-                
-                # Movement cost (diagonal = sqrt(2))
-                move_cost = grid_step * (1.414 if dx != 0 and dy != 0 else 1.0)
-                tentative_g = g_score.get(current, float('inf')) + move_cost
-                
-                if tentative_g < g_score.get(neighbor, float('inf')):
-                    came_from[neighbor] = current
-                    g_score[neighbor] = tentative_g
-                    f_score[neighbor] = tentative_g + self._heuristic(neighbor, goal_grid)
-                    heapq.heappush(open_set, (f_score[neighbor], neighbor))
-        
-        return None  # no path found
-
-    def _heuristic(self, a: tuple[int, int], b: tuple[int, int]) -> float:
-        """Chebyshev distance heuristic for 8-directional grid."""
-        dx = abs(a[0] - b[0])
-        dy = abs(a[1] - b[1])
-        return max(dx, dy) * self.LOCAL_ASTAR_GRID_STEP
-
-    def _check_vehicle_collision_on_segment(self, start: pygame.Vector2, end: pygame.Vector2, vehicles) -> bool:
-        """Check if segment intersects any vehicle collision box."""
-        for vehicle in vehicles or ():
-            if not getattr(vehicle, "is_alive", True):
-                continue
-            # Check a few points along the segment
-            for t in [0.25, 0.5, 0.75]:
-                check_pos = start + (end - start) * t
-                if self._check_vehicle_collision(check_pos, vehicle):
-                    return True
-        return False
 
     def _find_passenger_door_pos(self, car, col_mask, vehicles) -> pygame.Vector2:
         """Find walkable position at passenger door (right side of car)."""
@@ -906,37 +925,60 @@ class CompanionAI:
     def exit_position(self, car, navigator, col_mask, vehicles=()) -> pygame.Vector2:
         return self._find_passenger_door_pos(car, col_mask, vehicles)
 
-    def update(self, dt, atom, car, in_car, navigator, col_mask, vehicles=()) -> None:
-        """Advance the companion for one frame with local AI system.
+    def _transition_state(self, new_state: str) -> None:
+        """Handle state transitions with side effects."""
+        if new_state == self._state:
+            return
+        self._prev_state = self._state
+        self._state = new_state
         
-        Behavior:
-        1. Update breadcrumbs trail (every 40px)
-        2. Check distance to player - if > MAX_FOLLOW_DIST (500px), stop and wait
-        3. If player in car within CAR_ENTRY_DIST (220px), run to passenger door
-        4. Follow breadcrumbs trail via _slide_move, maintain FOLLOW_DIST (60px)
-        4b. If obstacle blocks trail, use local A* in 500x500px window (throttled 0.4s)
-        5. Never crowd player (personal_space)
+        # Side effects on state entry
+        if new_state == self.STATE_IDLE:
+            self._clear_trail()  # Clear trail when entering IDLE
+            self._is_waiting_for_player = False
+            self._gps_override_active = False
+        elif new_state == self.STATE_WAIT_FAR:
+            self._is_waiting_for_player = True
+            self._gps_override_active = True
+        elif new_state == self.STATE_FOLLOW:
+            self._is_waiting_for_player = False
+            self._gps_override_active = False
+        elif new_state == self.STATE_IN_CAR:
+            self._is_waiting_for_player = False
+            self._gps_override_active = False
+        elif new_state == self.STATE_CAR_ENTRY:
+            self._is_waiting_for_player = False
+            self._gps_override_active = False
+
+    def update(self, dt, atom, car, in_car, navigator, col_mask, vehicles=(), enemies=()) -> None:
+        """Advance the companion for one frame with hysteresis state machine.
+        
+        States:
+        - IDLE: dist < 55px, trail cleared, waits near player
+        - FOLLOW: dist > 85px, follows breadcrumbs trail (recorded every 40px, max 25)
+        - WAIT_FAR: dist > 500px, stops and waits, shows prompt, GPS points to companion
+        - CAR_ENTRY: player in car within 220px, runs to passenger door
+        - IN_CAR: riding as passenger
+        
+        Combat assist: when < 380px to living enemies, fires from base pistol
+        with smooth rotation toward target.
         """
-        import time
         vehicles = vehicles or []
+        enemies = enemies or []
         player_pos = pygame.Vector2(atom.pos)
-        now = time.monotonic()
-        
-        # Update breadcrumbs trail
-        self._update_player_trail(player_pos)
-        
-        # Check distance to player
         dist_to_player = self.pos.distance_to(player_pos)
         
-        # Handle car entry/exit transitions (edge detection)
+        # Update breadcrumbs trail (always record, regardless of state)
+        self._update_player_trail(player_pos)
+        
+        # Handle car entry/exit transitions (edge detection) - highest priority
         if in_car and not self._prev_in_car:
             # Player just entered the car: companion runs to passenger door
             self._player_entered_car = True
             self._target_car = car
             self.in_car = False
             self._prev_in_car = True
-            self._is_waiting_for_player = False
-            self._gps_override_active = False
+            self._transition_state(self.STATE_CAR_ENTRY)
             return
         
         if not in_car and self._prev_in_car:
@@ -944,27 +986,19 @@ class CompanionAI:
             self.in_car = False
             self._player_entered_car = False
             self._target_car = None
-            self._is_waiting_for_player = False
-            self._gps_override_active = False
+            self._transition_state(self.STATE_FOLLOW)
             self.pos.update(self.exit_position(car, navigator, col_mask, vehicles))
             self._prev_in_car = False
             return
         
         self._prev_in_car = in_car
         
-        if self.in_car:
+        # State machine logic
+        if self._state == self.STATE_IN_CAR:
             # Already in the car - ride along with it
             self.pos.update(car.pos)
-            self._is_waiting_for_player = False
-            self._gps_override_active = False
-            return
-        
-        # DISTANCE CHECK: If too far from player (>500px), stop and wait
-        if dist_to_player > self.MAX_FOLLOW_DIST:
-            self._is_waiting_for_player = True
-            self._gps_override_active = True
-            # Don't move - just wait for player to return
-            # But still update render angle to face player
+            self.in_car = True
+            # Face player direction
             to_player = (player_pos - self.pos).normalize()
             target_angle = math.degrees(math.atan2(to_player.y, to_player.x))
             self._smooth_rotate(target_angle, dt)
@@ -972,95 +1006,116 @@ class CompanionAI:
             self.render_angle = target_angle - 90.0
             return
         
-        # RESUME CHECK: If was waiting and now within resume distance
-        if self._is_waiting_for_player and dist_to_player <= self.RESUME_FOLLOW_DIST:
-            self._is_waiting_for_player = False
-            self._gps_override_active = False
-            # Clear local A* path to force recalculation
-            self._local_astar_path = []
-            self._local_astar_target = None
+        # Combat assist: find nearest living enemy within range
+        combat_target = None
+        min_enemy_dist = float('inf')
+        for enemy in enemies:
+            if not getattr(enemy, "is_alive", False):
+                continue
+            edist = self.pos.distance_to(enemy.pos)
+            if edist < self.COMBAT_ASSIST_RANGE and edist < min_enemy_dist:
+                min_enemy_dist = edist
+                combat_target = pygame.Vector2(enemy.pos)
         
-        # CAR ENTRY: If player in car within CAR_ENTRY_DIST (220px), run to car
-        if in_car and dist_to_player <= self.CAR_ENTRY_DIST:
-            self._player_entered_car = True
-            self._target_car = car
-            self._is_waiting_for_player = False
-            self._gps_override_active = False
-        
-        # RUNNING TO CAR MODE
-        if self._player_entered_car and self._target_car is not None:
-            target_pos = self._find_passenger_door_pos(self._target_car, col_mask, vehicles)
-            dist_to_target = self.pos.distance_to(target_pos)
-            
-            if dist_to_target < self.CAR_ENTER_DIST:
-                # Close enough to passenger door - enter car
-                car_pos = pygame.Vector2(self._target_car.pos)
-                self.in_car = True
+        # State transitions based on distance (hysteresis)
+        if self._state == self.STATE_IDLE:
+            if dist_to_player > self.IDLE_TO_FOLLOW_DIST:
+                self._transition_state(self.STATE_FOLLOW)
+        elif self._state == self.STATE_FOLLOW:
+            if dist_to_player > self.MAX_FOLLOW_DIST:
+                self._transition_state(self.STATE_WAIT_FAR)
+            elif dist_to_player < self.FOLLOW_TO_IDLE_DIST:
+                self._transition_state(self.STATE_IDLE)
+        elif self._state == self.STATE_WAIT_FAR:
+            if dist_to_player <= self.RESUME_FOLLOW_DIST:
+                self._transition_state(self.STATE_FOLLOW)
+        elif self._state == self.STATE_CAR_ENTRY:
+            if dist_to_player > self.CAR_ENTRY_DIST + 50:  # Player drove away
                 self._player_entered_car = False
                 self._target_car = None
-                self._is_waiting_for_player = False
-                self._gps_override_active = False
-                self.pos.update(car_pos)
-                return
-            
-            # Sprint to passenger door
-            move_speed = self.speed * self.SPRINT_MULTIPLIER * 1.5
-            to_target = target_pos - self.pos
-            if to_target.length() > 2.0:
-                move_dir = to_target.normalize()
-                target_move_angle = math.degrees(math.atan2(move_dir.y, move_dir.x))
-                self._smooth_rotate(target_move_angle, dt)
-                self.move_angle = target_move_angle
-                self.render_angle = target_move_angle - 90.0
-                
-                desired_pos = self.pos + move_dir * move_speed * dt
-                desired_pos = self._slide_move(desired_pos, col_mask, vehicles)
-                self.pos.update(desired_pos)
+                self._transition_state(self.STATE_FOLLOW)
+        
+        # Car entry check (when not already in car entry mode)
+        if in_car and self._state not in (self.STATE_CAR_ENTRY, self.STATE_IN_CAR):
+            if dist_to_player <= self.CAR_ENTRY_DIST:
+                self._player_entered_car = True
+                self._target_car = car
+                self._transition_state(self.STATE_CAR_ENTRY)
+        
+        # Execute state behavior
+        if self._state == self.STATE_IDLE:
+            # Stay near player, face them
+            to_player = (player_pos - self.pos).normalize() if dist_to_player > 1.0 else pygame.Vector2(0, -1)
+            target_angle = math.degrees(math.atan2(to_player.y, to_player.x))
+            self._smooth_rotate(target_angle, dt)
+            self.move_angle = target_angle
+            self.render_angle = target_angle - 90.0
+            # Small drift to stay close
+            if dist_to_player > 30.0:
+                move_dir = to_player
+                desired_pos = self.pos + move_dir * self.speed * 0.5 * dt
+                self.pos.update(self._slide_move(desired_pos, col_mask, vehicles))
             return
         
-        # NORMAL FOLLOWING: Try breadcrumbs trail first
-        trail_target = self._find_trail_target(player_pos, col_mask, vehicles)
+        elif self._state == self.STATE_WAIT_FAR:
+            # Stop and wait, face player
+            to_player = (player_pos - self.pos).normalize()
+            target_angle = math.degrees(math.atan2(to_player.y, to_player.x))
+            self._smooth_rotate(target_angle, dt)
+            self.move_angle = target_angle
+            self.render_angle = target_angle - 90.0
+            # Combat assist even while waiting
+            if combat_target:
+                self._handle_combat_assist(combat_target, dt)
+            return
         
-        if trail_target is not None:
-            # Check if path to trail target is clear (LOS + no vehicles)
-            path_clear = (
-                self._has_line_of_sight(self.pos, trail_target, col_mask) and
-                not self._check_vehicle_collision_on_segment(self.pos, trail_target, vehicles)
-            )
-            
-            if path_clear:
-                # Direct path to trail target - follow via _slide_move
-                self._local_astar_path = []
-                self._local_astar_target = None
-                to_target = trail_target - self.pos
+        elif self._state == self.STATE_CAR_ENTRY:
+            # Run to passenger door
+            if self._target_car is not None:
+                target_pos = self._find_passenger_door_pos(self._target_car, col_mask, vehicles)
+                dist_to_target = self.pos.distance_to(target_pos)
+                
+                if dist_to_target < self.CAR_ENTER_DIST:
+                    # Close enough to passenger door - enter car
+                    car_pos = pygame.Vector2(self._target_car.pos)
+                    self.in_car = True
+                    self._player_entered_car = False
+                    self._target_car = None
+                    self._transition_state(self.STATE_IN_CAR)
+                    self.pos.update(car_pos)
+                    return
+                
+                # Sprint to passenger door
+                move_speed = self.speed * self.SPRINT_MULTIPLIER * 1.5
+                to_target = target_pos - self.pos
                 if to_target.length() > 2.0:
                     move_dir = to_target.normalize()
                     target_move_angle = math.degrees(math.atan2(move_dir.y, move_dir.x))
                     self._smooth_rotate(target_move_angle, dt)
                     self.move_angle = target_move_angle
                     self.render_angle = target_move_angle - 90.0
-                    move_speed = self.speed * self.SPRINT_MULTIPLIER
+                    
                     desired_pos = self.pos + move_dir * move_speed * dt
                     desired_pos = self._slide_move(desired_pos, col_mask, vehicles)
                     self.pos.update(desired_pos)
-            else:
-                # Obstacle blocks path - try local A* (throttled)
-                if (now - self._last_local_astar_time >= self.LOCAL_ASTAR_INTERVAL or
-                    self._local_astar_target != trail_target):
-                    self._last_local_astar_time = now
-                    self._local_astar_target = trail_target
-                    self._local_astar_path = self._compute_local_astar(
-                        self.pos, trail_target, col_mask, vehicles, player_pos
-                    ) or []
+            return
+        
+        elif self._state == self.STATE_FOLLOW:
+            # Follow breadcrumbs trail
+            trail_target = self._find_trail_target(player_pos, col_mask, vehicles)
+            
+            if trail_target is not None:
+                # Check if path to trail target is clear (LOS + no vehicles)
+                path_clear = (
+                    self._has_line_of_sight(self.pos, trail_target, col_mask) and
+                    not self._check_vehicle_collision_on_segment(self.pos, trail_target, vehicles)
+                )
                 
-                # Follow local A* path if available
-                if self._local_astar_path:
-                    next_waypoint = self._local_astar_path[0]
-                    to_waypoint = next_waypoint - self.pos
-                    if to_waypoint.length() < 20.0:  # reached waypoint
-                        self._local_astar_path.pop(0)
-                    else:
-                        move_dir = to_waypoint.normalize()
+                if path_clear:
+                    # Direct path to trail target - follow via _slide_move
+                    to_target = trail_target - self.pos
+                    if to_target.length() > 2.0:
+                        move_dir = to_target.normalize()
                         target_move_angle = math.degrees(math.atan2(move_dir.y, move_dir.x))
                         self._smooth_rotate(target_move_angle, dt)
                         self.move_angle = target_move_angle
@@ -1069,45 +1124,89 @@ class CompanionAI:
                         desired_pos = self.pos + move_dir * move_speed * dt
                         desired_pos = self._slide_move(desired_pos, col_mask, vehicles)
                         self.pos.update(desired_pos)
-        else:
-            # NO TRAIL TARGET: fallback to navigator smart_step (global A*)
-            atom_angle = getattr(atom, "angle", 0)
-            angle_rad = math.radians(-atom_angle + 180)
-            forward = pygame.Vector2(math.cos(angle_rad), math.sin(angle_rad))
-            side = pygame.Vector2(-forward.y, forward.x)
-            target_pos = (
-                player_pos
-                + forward * self.follow_distance
-                + side * self.side_offset
-            )
-            target_pos = navigator.find_walkable_position(target_pos, col_mask)
-            
-            catching_up = dist_to_player > self.catch_up_distance
-            move_speed = self.speed * self.SPRINT_MULTIPLIER * (1.5 if catching_up else 1.0)
-            
-            if target_pos.distance_to(self.pos) > 2.0:
-                to_target = target_pos - self.pos
-                move_dir = to_target.normalize()
-                target_move_angle = math.degrees(math.atan2(move_dir.y, move_dir.x))
-                self._smooth_rotate(target_move_angle, dt)
-                self.move_angle = target_move_angle
-                self.render_angle = target_move_angle - 90.0
-
-                self.pos.update(
-                    navigator.smart_step(
-                        self.pos, target_pos, move_speed, dt, col_mask, self.nav, vehicles=vehicles
-                    )
+                else:
+                    # Obstacle blocks path - try to find alternative trail point
+                    # (No local A* - just look for older trail point with LOS)
+                    for i in range(len(self._player_trail) - 1, -1, -1):
+                        alt_point = self._player_trail[i]
+                        if (self._has_line_of_sight(self.pos, alt_point, col_mask) and
+                            self._can_stand_at(alt_point, col_mask, vehicles) and
+                            not self._check_vehicle_collision_on_segment(self.pos, alt_point, vehicles)):
+                            to_target = alt_point - self.pos
+                            if to_target.length() > 2.0:
+                                move_dir = to_target.normalize()
+                                target_move_angle = math.degrees(math.atan2(move_dir.y, move_dir.x))
+                                self._smooth_rotate(target_move_angle, dt)
+                                self.move_angle = target_move_angle
+                                self.render_angle = target_move_angle - 90.0
+                                move_speed = self.speed * self.SPRINT_MULTIPLIER
+                                desired_pos = self.pos + move_dir * move_speed * dt
+                                desired_pos = self._slide_move(desired_pos, col_mask, vehicles)
+                                self.pos.update(desired_pos)
+                            break
+            else:
+                # NO TRAIL TARGET: fallback to simple follow behind player
+                atom_angle = getattr(atom, "angle", 0)
+                angle_rad = math.radians(-atom_angle + 180)
+                forward = pygame.Vector2(math.cos(angle_rad), math.sin(angle_rad))
+                side = pygame.Vector2(-forward.y, forward.x)
+                target_pos = (
+                    player_pos
+                    + forward * self.follow_distance
+                    + side * self.side_offset
                 )
-                self.pos = self._slide_move(self.pos, col_mask, vehicles)
+                target_pos = navigator.find_walkable_position(target_pos, col_mask)
+                
+                catching_up = dist_to_player > self.catch_up_distance
+                move_speed = self.speed * self.SPRINT_MULTIPLIER * (1.5 if catching_up else 1.0)
+                
+                if target_pos.distance_to(self.pos) > 2.0:
+                    to_target = target_pos - self.pos
+                    move_dir = to_target.normalize()
+                    target_move_angle = math.degrees(math.atan2(move_dir.y, move_dir.x))
+                    self._smooth_rotate(target_move_angle, dt)
+                    self.move_angle = target_move_angle
+                    self.render_angle = target_move_angle - 90.0
 
-        # Never crowd/push the player
-        separation = self.pos - player_pos
-        if 0.0 < separation.length() < self.personal_space:
-            step = separation.normalize() * min(
-                120.0 * dt, self.personal_space - separation.length()
-            )
-            self.pos.update(navigator.move_point(self.pos, step, col_mask))
-            self.pos = self._slide_move(self.pos, col_mask, vehicles)
+                    self.pos.update(
+                        navigator.smart_step(
+                            self.pos, target_pos, move_speed, dt, col_mask, self.nav, vehicles=vehicles
+                        )
+                    )
+                    self.pos = self._slide_move(self.pos, col_mask, vehicles)
+            
+            # Combat assist while following
+            if combat_target:
+                self._handle_combat_assist(combat_target, dt)
+            
+            # Never crowd/push the player
+            separation = self.pos - player_pos
+            if 0.0 < separation.length() < self.personal_space:
+                step = separation.normalize() * min(
+                    120.0 * dt, self.personal_space - separation.length()
+                )
+                self.pos.update(navigator.move_point(self.pos, step, col_mask))
+                self.pos = self._slide_move(self.pos, col_mask, vehicles)
+            return
+
+    def _handle_combat_assist(self, target_pos: pygame.Vector2, dt: float) -> None:
+        """Handle combat assist: aim and shoot at target with base pistol."""
+        to_target = target_pos - self.pos
+        if to_target.length() < 1.0:
+            return
+        
+        # Smooth aim rotation (separate from body rotation)
+        target_aim_angle = math.degrees(math.atan2(to_target.y, to_target.x))
+        self._smooth_rotate_aim(target_aim_angle, dt)
+        
+        # Fire rate: base pistol fire_delay = 1.0s
+        import time
+        now = time.monotonic()
+        if now - self._last_shot_time >= 1.0:  # pistol fire_delay
+            self._last_shot_time = now
+            self._combat_target = target_pos
+            # Actual projectile creation is handled by the mission/caller
+            # This just tracks that we're ready to fire
 
     def draw(self, screen, offset_x: float, offset_y: float) -> None:
         """Draw companion sprite with rotation."""
@@ -4141,7 +4240,24 @@ def _sidewalk_anchor(source, destination, side, at_destination):
 
 
 class HostileOfficer:
-    """Bandit NPC with full physics: collisions, smooth movement, combat AI."""
+    """Bandit NPC with full physics: collisions, smooth movement, combat AI with state machine.
+    
+    State machine:
+    - GUARD: Patrolling near home position, waiting for trigger
+    - COMBAT: Engaged with player, maintains distance 140-230px, strafes, reloads
+    
+    Triggers for GUARD -> COMBAT:
+    - Player within 420px
+    - Gunshot sound within 550px (any bandit hears it, whole group activates)
+    
+    Smooth aiming without aimbot:
+    - Rotate by shortest arc: diff = (target - current + pi) % (2*pi) - pi
+    - current += copysign(min(abs(diff), turn_speed * dt), diff)
+    - Fire ONLY when abs(diff) < 12 degrees AND individual reaction delay (0.35-0.7s) passed
+    
+    Weapon: Base pistol from game weapon system (Mathew 37), same stats as player
+    but WITHOUT upgrades/mods.
+    """
     
     # Physical constants matching Player scale (16x16 base sprite)
     SPRITE_SIZE = 16
@@ -4149,6 +4265,29 @@ class HostileOfficer:
     BASE_SPEED = 170.0  # px/s - matches player walk speed
     COMBAT_SPEED = 140.0  # px/s in combat
     SPRINT_MULTIPLIER = 1.65
+    TURN_RATE = 720.0  # deg/s - smooth turning for movement
+    AIM_TURN_RATE = 540.0  # deg/s - for aiming
+    
+    # State machine thresholds
+    GUARD_TO_COMBAT_PLAYER_DIST = 420.0  # player distance to trigger combat
+    GUARD_TO_COMBAT_SOUND_DIST = 550.0   # gunshot sound distance to trigger combat
+    COMBAT_MIN_DIST = 140.0              # minimum combat distance
+    COMBAT_MAX_DIST = 230.0              # maximum combat distance
+    COMBAT_PREFERRED_DIST = 180.0        # preferred combat distance
+    
+    # Shooting constraints (no aimbot)
+    MAX_FIRE_ANGLE_DIFF = math.radians(12)  # 12 degrees max angle diff to fire
+    REACTION_DELAY_MIN = 0.35  # seconds
+    REACTION_DELAY_MAX = 0.7   # seconds
+    
+    # Weapon stats (base pistol / Mathew 37 - no upgrades)
+    WEAPON_DAMAGE = 34.0
+    WEAPON_FIRE_DELAY = 1.0
+    WEAPON_MAG_SIZE = 7
+    WEAPON_RELOAD_TIME = 1.55
+    WEAPON_PROJECTILE_SPEED = 26.0
+    WEAPON_RANGE = 900.0
+    WEAPON_NOISE_RADIUS = 700.0
     
     def __init__(self, position):
         self.pos = pygame.Vector2(position)
@@ -4165,23 +4304,34 @@ class HostileOfficer:
         # Movement & physics
         self.velocity = pygame.Vector2(0, 0)
         self.speed = self.BASE_SPEED
-        self.angle = 0.0  # Visual rotation (degrees)
+        self.angle = 0.0  # Body/movement rotation (degrees)
         self.move_angle = 0.0  # Actual movement direction
-        self.turn_rate = 720.0  # deg/s - smooth turning
+        self.aim_angle = 0.0   # Separate aim angle for shooting
+        self.turn_rate = self.TURN_RATE
         
-        # Combat AI state
+        # Combat AI state machine
         self.home = pygame.Vector2(position)
         self.nav = {"path": [], "goal": None, "timer": 0.0}
-        self.combat_state = "approach"  # approach, strafe, flank, retreat
-        self.preferred_distance = 180.0  # Optimal combat distance
-        self.min_distance = 100.0
-        self.max_distance = 300.0
+        self.ai_state = "guard"  # "guard" or "combat"
+        self.preferred_distance = self.COMBAT_PREFERRED_DIST
+        self.min_distance = self.COMBAT_MIN_DIST
+        self.max_distance = self.COMBAT_MAX_DIST
         self.strafe_direction = 1  # -1 or 1
         self.last_shot_time = 0.0
-        self.magazine_size = 30
-        self.ammo = 30
+        
+        # Ammo & reload (base pistol stats)
+        self.magazine_size = self.WEAPON_MAG_SIZE
+        self.ammo = self.WEAPON_MAG_SIZE
         self.is_reloading = False
         self.reload_timer = 0.0
+        
+        # Reaction delay (randomized per bandit to avoid synchronized volleys)
+        self._reaction_delay = random.uniform(self.REACTION_DELAY_MIN, self.REACTION_DELAY_MAX)
+        self._time_since_target_acquired = 0.0
+        self._has_target = False
+        
+        # Group activation flag (set by mission when any bandit detects player/sound)
+        self._group_activated = False
         
         # Load sprite (same scale as player)
         self.original_image: pygame.Surface | None = None
@@ -4264,15 +4414,41 @@ class HostileOfficer:
             break
         return current
 
-    def _smooth_rotate(self, target_angle: float, dt: float) -> None:
-        """Smoothly rotate toward target angle."""
+    def _smooth_rotate(self, target_angle: float, dt: float, turn_rate: float | None = None) -> None:
+        """Smoothly rotate toward target angle using shortest arc."""
+        rate = turn_rate if turn_rate is not None else self.turn_rate
         diff = (target_angle - self.angle + 180) % 360 - 180
-        max_turn = self.turn_rate * dt
+        max_turn = rate * dt
         if abs(diff) <= max_turn:
             self.angle = target_angle
         else:
             self.angle += math.copysign(max_turn, diff)
         self.angle %= 360
+
+    def _smooth_rotate_aim(self, target_angle: float, dt: float) -> None:
+        """Smoothly rotate aim angle toward target using shortest arc (no aimbot)."""
+        diff = (target_angle - self.aim_angle + 180) % 360 - 180
+        max_turn = self.AIM_TURN_RATE * dt
+        if abs(diff) <= max_turn:
+            self.aim_angle = target_angle
+        else:
+            self.aim_angle += math.copysign(max_turn, diff)
+        self.aim_angle %= 360
+
+    def _get_aim_angle_diff(self, target_angle: float) -> float:
+        """Get shortest angular difference between aim and target (in degrees)."""
+        diff = (target_angle - self.aim_angle + 180) % 360 - 180
+        return diff
+
+    def activate_combat(self) -> None:
+        """Activate combat state for this bandit (called by mission when group triggers)."""
+        if self.ai_state == "guard":
+            self.ai_state = "combat"
+            self._group_activated = True
+            self._has_target = True
+            self._time_since_target_acquired = 0.0
+            # New random reaction delay for this engagement
+            self._reaction_delay = random.uniform(self.REACTION_DELAY_MIN, self.REACTION_DELAY_MAX)
 
     def update(
         self,
@@ -4289,22 +4465,17 @@ class HostileOfficer:
         # update(frame_scale, player_position, col_mask, pursue=..., vehicles=...)
         frame_scale=None,
     ) -> None:
-        """Full physics update with combat AI.
+        """Full physics update with combat AI state machine.
         
         Supports both new signature (dt, target_position, col_mask, **kwargs)
         and old signature (frame_scale, player_position, col_mask, pursue=..., vehicles=...).
         """
-        # Detect old call signature: if frame_scale is passed as keyword, or if
-        # target_position is a Vector2 but pursue is passed positionally
+        # Detect old call signature
         if frame_scale is not None:
-            # Explicit backward compat mode
             dt = dt_or_frame_scale
         elif target_position is not None and not pursue and isinstance(pursue, bool):
-            # New signature
             dt = dt_or_frame_scale
         else:
-            # Old signature: (frame_scale, player_position, col_mask, pursue=..., vehicles=...)
-            # In old code: pursue was passed as keyword, vehicles as keyword
             dt = dt_or_frame_scale
         
         self.fire_cooldown = max(0.0, self.fire_cooldown - dt)
@@ -4315,10 +4486,11 @@ class HostileOfficer:
             return
         
         if not pursue or target_position is None:
-            # Idle behavior - return to home
-            to_home = self.home - self.pos
-            if to_home.length() > 20.0:
-                self._move_toward(self.home, dt, col_mask, vehicles, navigator)
+            # Idle behavior - return to home (only in GUARD state)
+            if self.ai_state == "guard":
+                to_home = self.home - self.pos
+                if to_home.length() > 20.0:
+                    self._move_toward(self.home, dt, col_mask, vehicles, navigator)
             return
         
         target = pygame.Vector2(target_position)
@@ -4328,37 +4500,61 @@ class HostileOfficer:
         if dist < 1.0:
             return
         
-        # Determine combat behavior based on distance
-        if dist > self.max_distance:
-            self.combat_state = "approach"
-        elif dist < self.min_distance:
-            self.combat_state = "retreat"
-        elif self.combat_state == "approach" and dist <= self.preferred_distance:
-            self.combat_state = "strafe"
-            self.strafe_direction = 1 if random.random() < 0.5 else -1
+        # GUARD -> COMBAT transition check (player proximity)
+        if self.ai_state == "guard":
+            if dist <= self.GUARD_TO_COMBAT_PLAYER_DIST:
+                self.activate_combat()
+        
+        # If in combat, update target tracking
+        if self.ai_state == "combat":
+            self._has_target = True
+            self._time_since_target_acquired += dt
+        else:
+            self._has_target = False
+            self._time_since_target_acquired = 0.0
+        
+        # Determine combat behavior based on distance (only in COMBAT state)
+        if self.ai_state == "combat":
+            if dist > self.max_distance:
+                self.combat_state = "approach"
+            elif dist < self.min_distance:
+                self.combat_state = "retreat"
+            elif self.combat_state == "approach" and dist <= self.preferred_distance:
+                self.combat_state = "strafe"
+                self.strafe_direction = 1 if random.random() < 0.5 else -1
         
         # Calculate desired movement
         move_dir = pygame.Vector2(0, 0)
-        desired_speed = self.COMBAT_SPEED
+        desired_speed = self.COMBAT_SPEED if self.ai_state == "combat" else self.BASE_SPEED
         
-        if self.combat_state == "approach":
-            move_dir = to_target.normalize()
-        elif self.combat_state == "retreat":
-            move_dir = -to_target.normalize()
-            desired_speed = self.BASE_SPEED * self.SPRINT_MULTIPLIER
-        elif self.combat_state == "strafe":
-            # Strafe perpendicular to target
-            strafe = pygame.Vector2(-to_target.y, to_target.x).normalize()
-            move_dir = strafe * self.strafe_direction
-            # Occasionally switch strafe direction
-            if random.random() < 0.02:
-                self.strafe_direction *= -1
-            # If lost LOS, try to regain it
-            if navigator and not navigator.line_clear(self.pos, target, col_mask):
-                self.combat_state = "approach"
+        if self.ai_state == "combat":
+            if self.combat_state == "approach":
+                move_dir = to_target.normalize()
+            elif self.combat_state == "retreat":
+                move_dir = -to_target.normalize()
+                desired_speed = self.BASE_SPEED * self.SPRINT_MULTIPLIER
+            elif self.combat_state == "strafe":
+                # Strafe perpendicular to target
+                strafe = pygame.Vector2(-to_target.y, to_target.x).normalize()
+                move_dir = strafe * self.strafe_direction
+                # Occasionally switch strafe direction
+                if random.random() < 0.02:
+                    self.strafe_direction *= -1
+                # If lost LOS, try to regain it
+                if navigator and not navigator.line_clear(self.pos, target, col_mask):
+                    self.combat_state = "approach"
+        else:
+            # GUARD state: patrol near home
+            to_home = self.home - self.pos
+            if to_home.length() > 30.0:
+                move_dir = to_home.normalize()
+            else:
+                # Random idle movement near home
+                if random.random() < 0.01:
+                    angle = random.uniform(0, 2 * math.pi)
+                    move_dir = pygame.Vector2(math.cos(angle), math.sin(angle))
         
-        # Separation from other bandits (handled by mission)
-        # Add separation force here if needed
+        # Separation from other bandits (handled by mission via external force)
         
         # Apply movement with physics
         if move_dir.length_squared() > 0:
@@ -4373,12 +4569,12 @@ class HostileOfficer:
             
             # Use navigator for pathfinding around obstacles if stuck
             if navigator and not self._can_move_to(new_pos, col_mask, vehicles):
-                # Try to find path around
                 if self.nav.get("timer", 0) <= 0:
                     self.nav["path"] = navigator.plan_path(
-                        self.pos, target, col_mask, vehicles=vehicles
+                        self.pos, target if self.ai_state == "combat" else self.home, 
+                        col_mask, vehicles=vehicles
                     )
-                    self.nav["goal"] = target
+                    self.nav["goal"] = target if self.ai_state == "combat" else self.home
                     self.nav["timer"] = 0.3
                 else:
                     self.nav["timer"] = max(0.0, self.nav.get("timer", 0) - dt)
@@ -4401,12 +4597,103 @@ class HostileOfficer:
         else:
             self.move_angle = self.angle
         
-        # Reload logic
-        if self.is_reloading:
-            self.reload_timer = max(0.0, self.reload_timer - dt)
-            if self.reload_timer <= 0.0:
-                self.is_reloading = False
-                self.ammo = self.magazine_size
+        # Combat aiming and shooting (only in COMBAT state with target)
+        if self.ai_state == "combat" and self._has_target:
+            target_angle = math.degrees(math.atan2(to_target.y, to_target.x))
+            
+            # Smooth aim rotation (no aimbot - rotates at limited speed)
+            self._smooth_rotate_aim(target_angle, dt)
+            
+            # Check if aim is aligned enough to fire (within 12 degrees)
+            aim_diff_deg = abs(self._get_aim_angle_diff(target_angle))
+            can_fire = aim_diff_deg < 12.0
+            
+            # Check reaction delay
+            reaction_ready = self._time_since_target_acquired >= self._reaction_delay
+            
+            # Update aim_vector for drawing weapon
+            self.aim_vector = pygame.Vector2(math.cos(math.radians(self.aim_angle)), 
+                                              math.sin(math.radians(self.aim_angle)))
+            
+            # Reload logic
+            if self.is_reloading:
+                self.reload_timer = max(0.0, self.reload_timer - dt)
+                if self.reload_timer <= 0.0:
+                    self.is_reloading = False
+                    self.ammo = self.magazine_size
+            else:
+                # Shooting logic
+                if can_fire and reaction_ready and self.fire_cooldown <= 0.0:
+                    if self.ammo <= 0:
+                        # Start reload
+                        self.is_reloading = True
+                        self.reload_timer = self.WEAPON_RELOAD_TIME
+                    else:
+                        # Fire! (actual projectile creation handled by caller/mission)
+                        self.fire_cooldown = self.WEAPON_FIRE_DELAY
+                        self.ammo -= 1
+                        self.last_shot_time = time.monotonic()
+                        if self.ammo <= 0:
+                            self.is_reloading = True
+                            self.reload_timer = self.WEAPON_RELOAD_TIME
+        else:
+            # Not in combat or no target - aim follows movement
+            self.aim_angle = self.angle
+            self.aim_vector = pygame.Vector2(math.cos(math.radians(self.aim_angle)), 
+                                              math.sin(math.radians(self.aim_angle)))
+            # Reload if needed when not in combat
+            if self.is_reloading:
+                self.reload_timer = max(0.0, self.reload_timer - dt)
+                if self.reload_timer <= 0.0:
+                    self.is_reloading = False
+                    self.ammo = self.magazine_size
+
+    def take_damage(self, amount: float, *, impact_vector=None) -> None:
+        if not self.is_alive:
+            return
+        if self.blood_event_cooldown <= 0.0:
+            direction = (
+                pygame.Vector2(impact_vector)
+                if impact_vector is not None else pygame.Vector2()
+            )
+            self.blood_event = (pygame.Vector2(self.pos), direction)
+            self.blood_event_cooldown = 12.0
+        self.health = max(0.0, self.health - max(0.0, amount))
+        if self.health <= 0:
+            self.is_alive = False
+            self.death_timer = 600.0
+
+    def draw(self, screen, offset_x: float, offset_y: float) -> None:
+        center = (round(self.pos.x + offset_x), round(self.pos.y + offset_y))
+        if not self.is_alive:
+            if self.death_timer <= 0:
+                return
+            pygame.draw.ellipse(screen, (105, 18, 22), (center[0] - 18, center[1] - 9, 36, 18))
+            return
+        
+        if self.image is not None and self.original_image is not None:
+            # Rotate sprite to face movement direction (like player)
+            rotated = pygame.transform.rotate(self.original_image, -self.angle)
+            rect = rotated.get_rect(center=center)
+            screen.blit(rotated, rect)
+        else:
+            # Fallback drawing
+            pygame.draw.circle(screen, (35, 45, 80), center, self.collision_radius)
+            pygame.draw.circle(screen, (220, 175, 135), center, 6)
+        
+        # Draw weapon (aimed at aim_angle)
+        weapon_texture = getattr(self, "weapon_texture", None)
+        if weapon_texture is not None:
+            aim = pygame.Vector2(getattr(self, "aim_vector", (0, -1)))
+            if aim.length_squared():
+                aim.normalize_ip()
+            rotation = math.degrees(math.atan2(-aim.x, -aim.y))
+            held = pygame.transform.rotate(weapon_texture, rotation)
+            held_center = (
+                center[0] + round(aim.x * 14),
+                center[1] + round(aim.y * 14),
+            )
+            screen.blit(held, held.get_rect(center=held_center))
 
     def take_damage(self, amount: float, *, impact_vector=None) -> None:
         if not self.is_alive:
@@ -7141,6 +7428,55 @@ def _interaction_text(language, key):
     return labels[key]
 
 
+def _get_mission_objective_text(night_delivery, language: str) -> str | None:
+    """Get the current mission objective text based on mission stage and language."""
+    if night_delivery is None or night_delivery.done:
+        return None
+    
+    stage = night_delivery.stage
+    
+    # Ukrainian texts (default)
+    uk_texts = {
+        night_delivery.STAGE_NOT_STARTED: "Ціль: Підійдіть до Міді",
+        night_delivery.STAGE_PICKUP_UZI: "Ціль: Дістаньтеся до збройового магазину",
+        night_delivery.STAGE_DRIVE: "Ціль: Дістаньтеся до збройового магазину",
+        night_delivery.STAGE_AMBUSH: "Ціль: Знешкодьте бандитів",
+        night_delivery.STAGE_CHASE: "Ціль: Поверніться додому та заберіть UZI",
+        night_delivery.STAGE_DONE: None,
+    }
+    
+    # English texts
+    en_texts = {
+        night_delivery.STAGE_NOT_STARTED: "Objective: Approach Copper",
+        night_delivery.STAGE_PICKUP_UZI: "Objective: Reach the gun shop",
+        night_delivery.STAGE_DRIVE: "Objective: Reach the gun shop",
+        night_delivery.STAGE_AMBUSH: "Objective: Eliminate the bandits",
+        night_delivery.STAGE_CHASE: "Objective: Return home and pick up UZI",
+        night_delivery.STAGE_DONE: None,
+    }
+    
+    # Russian texts
+    ru_texts = {
+        night_delivery.STAGE_NOT_STARTED: "Цель: Подойдите к Миди",
+        night_delivery.STAGE_PICKUP_UZI: "Цель: Достаньтесь до оружейного магазина",
+        night_delivery.STAGE_DRIVE: "Цель: Достаньтесь до оружейного магазина",
+        night_delivery.STAGE_AMBUSH: "Цель: Устраните бандитов",
+        night_delivery.STAGE_CHASE: "Цель: Вернитесь домой и заберите UZI",
+        night_delivery.STAGE_DONE: None,
+    }
+    
+    lang_lower = language.lower()
+    if lang_lower.startswith("укр") or lang_lower.startswith("uk"):
+        return uk_texts.get(stage)
+    elif lang_lower.startswith("en"):
+        return en_texts.get(stage)
+    elif lang_lower.startswith("ру") or lang_lower.startswith("ru"):
+        return ru_texts.get(stage)
+    else:
+        # Default to Ukrainian for other languages
+        return uk_texts.get(stage)
+
+
 _PROMPT_TEXT_COLOR = (245, 248, 252)
 _PROMPT_STROKE_COLOR = (5, 9, 14)
 _PROMPT_KEYCAP_COLOR = (235, 242, 248)
@@ -7405,6 +7741,84 @@ def draw_return_to_companion_prompt(
         canvas.set_alpha(alpha)
     screen.blit(canvas, (panel.x - pad, panel.y - pad))
     
+    return panel
+
+
+def draw_mission_objective(
+    screen,
+    objective_text: str,
+    language: str = "uk",
+    font_size: int = 22,
+    alpha: int = 255,
+) -> pygame.Rect | None:
+    """Draw the current mission objective as a neat panel at top-left of screen.
+    
+    Args:
+        screen: Target surface
+        objective_text: The objective text to display (e.g., "Ціль: Підійдіть до Міді")
+        language: Language code for font selection
+        font_size: Font size for the text
+        alpha: Fade alpha (0-255)
+    
+    Returns:
+        pygame.Rect of the drawn panel, or None if no objective or alpha <= 0
+    """
+    if not objective_text:
+        return None
+    
+    alpha = max(0, min(255, int(alpha)))
+    if alpha <= 0:
+        return None
+    
+    font = _cached_ui_font(None, font_size, weight="semibold")
+    
+    # Render text with stroke for readability
+    text_surf, _ = _render_stroked_text(font, objective_text, (245, 248, 252))
+    
+    # Panel dimensions with padding
+    padding_x, padding_y = 16, 10
+    panel_width = text_surf.get_width() + padding_x * 2
+    panel_height = text_surf.get_height() + padding_y * 2
+    
+    # Position at top-left with margin
+    margin = 20
+    panel = pygame.Rect(margin, margin, panel_width, panel_height)
+    
+    # Create panel surface with transparency
+    canvas = pygame.Surface((panel_width, panel_height), pygame.SRCALPHA)
+    
+    # Shadow
+    for grow, shade in ((8, 40), (4, 60)):
+        shadow_rect = pygame.Rect(grow, grow + 2, panel_width - grow * 2, panel_height - grow * 2)
+        pygame.draw.rect(canvas, (0, 0, 0, shade), shadow_rect, border_radius=10)
+    
+    # Panel background
+    pygame.draw.rect(canvas, (2, 5, 9, 230), (0, 0, panel_width, panel_height), border_radius=10)
+    body = pygame.Rect(1, 1, panel_width - 2, panel_height - 2)
+    pygame.draw.rect(canvas, (10, 16, 24, 240), body, border_radius=9)
+    
+    # Accent line on left
+    accent_color = (212, 91, 18)  # Orange/bronze
+    pygame.draw.rect(canvas, (*accent_color, 255), (3, 8, 4, panel_height - 16), border_radius=2)
+    
+    # Sheen
+    sheen = pygame.Surface((body.width, body.height), pygame.SRCALPHA)
+    pygame.draw.ellipse(
+        sheen,
+        (255, 255, 255, 15),
+        (-20, -int(body.height * 0.5), int(body.width * 0.7), int(body.height * 1.0)),
+    )
+    canvas.blit(sheen, body.topleft, special_flags=pygame.BLEND_RGBA_ADD)
+    
+    # Blit text centered
+    text_x = (panel_width - text_surf.get_width()) // 2
+    text_y = (panel_height - text_surf.get_height()) // 2
+    canvas.blit(text_surf, (text_x, text_y))
+    
+    if alpha < 255:
+        canvas.set_alpha(alpha)
+    
+    screen.blit(canvas, panel.topleft)
     return panel
 
 
@@ -8784,7 +9198,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         title_font=load_display_font(30),
         done=bool(saved_night_delivery.get("done", False)) or tutorial_mode,
         stage=int(saved_night_delivery.get("stage", 0) or 0),
-        bandit_weapon_texture=weapons.weapon_textures.get("uzi"),
+        # Bandits use base pistol (Mathew 37) - same as player but without upgrades
+        bandit_weapon_texture=weapons.weapon_textures.get("pistol"),
         bandit_projectile_texture=weapons.projectile_texture,
         navigator=WorldNavigator(),
         companion=CompanionAI(_constants.NIGHT_DELIVERY_COPPER_POS),
@@ -11160,6 +11575,17 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                 elif night_delivery.stage == night_delivery.STAGE_DONE:
                     gps.clear_destination()
                 last_mission_stage = night_delivery.stage
+            
+            # Hard collision resolution between Atom and all NPCs, and NPC-NPC
+            if game_state == "CITY":
+                all_npcs = []
+                if night_delivery is not None:
+                    all_npcs.extend(night_delivery.bandits)
+                all_npcs.extend(hostile_officers)
+                all_npcs.extend(ambient_pedestrians)
+                all_npcs.extend(fleeing_drivers)
+                resolve_npc_collisions(atom, all_npcs, col_mask, frame_scale)
+            
             pedestrians = (
                 *fleeing_drivers, *hostile_officers, *ambient_pedestrians
             )
@@ -11320,6 +11746,13 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     health=atom.health,
                     mission_markers=active_mission_markers(),
                 )
+                
+                # Draw current mission objective (top-left panel)
+                if night_delivery is not None and not night_delivery.done:
+                    objective_text = _get_mission_objective_text(night_delivery, current_lang_name)
+                    if objective_text:
+                        draw_mission_objective(screen, objective_text, language=current_lang_name)
+                
                 if not phone_active and phone_y_offset >= 449.0 and not weapons.wheel_open:
                     interactions = []
                     mission_start_nearby = (
@@ -11433,9 +11866,23 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     companion = night_delivery.companion
                     gps.set_destination((companion.pos.x, companion.pos.y))
                 
+                # Two-stage GPS for UZI pickup in house:
+                # - While player OUTSIDE (CITY, STAGE_PICKUP_UZI): GPS -> HOUSE_ENTRY_SPOT
+                # - Once player INSIDE house (HOUSE, STAGE_PICKUP_UZI): GPS -> HOUSE_UZI_POS
+                elif (night_delivery is not None and gps is not None and
+                      night_delivery.stage == night_delivery.STAGE_PICKUP_UZI):
+                    if game_state == "CITY":
+                        # Player outside - guide to house entry
+                        gps.set_destination(tuple(_constants.HOUSE_ENTRY_SPOT))
+                    elif game_state == "HOUSE":
+                        # Player inside - guide to UZI on table
+                        gps.set_destination(tuple(_constants.HOUSE_UZI_POS))
+                
                 # Restore mission GPS when override ends
                 if night_delivery._prev_gps_override and not gps_override_active and gps is not None:
                     if night_delivery.stage == night_delivery.STAGE_DRIVE:
+                        gps.set_destination(tuple(_constants.GUNSHOP_POS))
+                    elif night_delivery.stage == night_delivery.STAGE_AMBUSH:
                         gps.set_destination(tuple(_constants.GUNSHOP_POS))
                     elif night_delivery.stage == night_delivery.STAGE_CHASE:
                         gps.set_destination(tuple(night_delivery.garage_pos))

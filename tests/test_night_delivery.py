@@ -19,12 +19,27 @@ import settings_manager
 
 
 class _FakeBandit:
+    # Match HostileOfficer weapon stats (base pistol)
+    WEAPON_MAG_SIZE = 7
+    WEAPON_RELOAD_TIME = 1.55
+    WEAPON_DAMAGE = 34.0
+    WEAPON_FIRE_DELAY = 1.0
+    WEAPON_PROJECTILE_SPEED = 26.0
+    WEAPON_RANGE = 900.0
+    GUARD_TO_COMBAT_PLAYER_DIST = 420.0
+    GUARD_TO_COMBAT_SOUND_DIST = 550.0
+    
     def __init__(self, position):
         self.pos = pygame.Vector2(position)
         self.is_alive = True
         self.fire_cooldown = 0.0
         self.damage_taken = 0.0
         self.health = 100.0
+        self.magazine_size = self.WEAPON_MAG_SIZE
+        self.ammo = self.WEAPON_MAG_SIZE
+        self.is_reloading = False
+        self.reload_timer = 0.0
+        self.weapon_texture = None
 
     def take_damage(self, amount, *, impact_vector=None):
         self.health -= amount
@@ -33,6 +48,9 @@ class _FakeBandit:
             self.is_alive = False
 
     def draw(self, screen, offset_x, offset_y):
+        pass
+    
+    def activate_combat(self):
         pass
 
 

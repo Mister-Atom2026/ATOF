@@ -329,7 +329,7 @@ class NightDeliveryMission:
         # Copper is a companion only after the mission has started. Before the
         # intro dialogue she waits at the garage so her map marker stays put.
         if self.stage != self.STAGE_NOT_STARTED:
-            self._update_copper_ai(dt, atom, car, in_car, col_mask, npc_cars)
+            self._update_copper_ai(dt, atom, car, in_car, col_mask, npc_cars, self.bandits)
 
         if self.stage == self.STAGE_DRIVE:
             # Prepare the ambush as soon as the drive leg begins, long before
@@ -341,6 +341,30 @@ class NightDeliveryMission:
             return
 
         if self.stage == self.STAGE_AMBUSH:
+            # Group activation: if any bandit detects player < 420px or hears gunshot < 550px,
+            # activate combat for entire group
+            group_activated = False
+            for bandit in self.bandits:
+                if not getattr(bandit, "is_alive", False):
+                    continue
+                dist = bandit.pos.distance_to(player_pos)
+                if dist <= bandit.GUARD_TO_COMBAT_PLAYER_DIST:
+                    group_activated = True
+                    break
+                # Check for recent gunshots (projectiles fired by player)
+                for proj in projectiles:
+                    if getattr(proj, "owner", None) == "player":
+                        if proj.position.distance_to(bandit.pos) <= bandit.GUARD_TO_COMBAT_SOUND_DIST:
+                            group_activated = True
+                            break
+                if group_activated:
+                    break
+            
+            if group_activated:
+                for bandit in self.bandits:
+                    if getattr(bandit, "is_alive", False):
+                        bandit.activate_combat()
+            
             for index, bandit in enumerate(self.bandits):
                 if not getattr(bandit, "is_alive", False):
                     continue
@@ -357,11 +381,7 @@ class NightDeliveryMission:
                     player_car=car if in_car else None,
                 )
                 
-                # Update aim vector for drawing/shooting
-                bandit_to_player = player_pos - bandit.pos
-                dist_to_player = bandit_to_player.length()
-                if dist_to_player > 0.001:
-                    bandit.aim_vector = pygame.Vector2(bandit_to_player)
+                # Update aim vector for drawing/shooting (handled in bandit.update now)
 
                 has_los = self._line_clear(bandit.pos, player_pos, col_mask)
 
@@ -370,29 +390,30 @@ class NightDeliveryMission:
                 if bandit.fire_cooldown > 0.0:
                     continue
 
-                ammo = int(getattr(bandit, "ammo", 30))
+                # Use bandit's weapon stats (base pistol / Mathew 37)
+                ammo = int(getattr(bandit, "ammo", bandit.magazine_size))
                 if ammo <= 0:
                     bandit.ammo = 0
                     bandit.is_reloading = True
-                    bandit.reload_timer = 1.75
+                    bandit.reload_timer = bandit.WEAPON_RELOAD_TIME
                     continue
-                if dist_to_player >= 700 or not has_los:
+                if dist_to_player >= bandit.WEAPON_RANGE or not has_los:
                     continue
                 projectile = self._create_projectile(
                     bandit.pos,
                     player_pos,
                     "police",
-                    speed=29.0,
-                    damage=18.0,
+                    speed=bandit.WEAPON_PROJECTILE_SPEED,
+                    damage=bandit.WEAPON_DAMAGE,
                     texture=self.bandit_projectile_texture,
                 )
                 if projectile is not None:
                     projectiles.append(projectile)
-                    bandit.fire_cooldown = 0.22
+                    bandit.fire_cooldown = bandit.WEAPON_FIRE_DELAY
                     bandit.ammo = ammo - 1
                     if bandit.ammo <= 0:
                         bandit.is_reloading = True
-                        bandit.reload_timer = 1.75
+                        bandit.reload_timer = bandit.WEAPON_RELOAD_TIME
                     if shot_sound is not None:
                         try:
                             shot_sound.play()
@@ -439,11 +460,13 @@ class NightDeliveryMission:
         in_car: bool,
         col_mask,
         vehicles=None,
+        enemies=None,
     ) -> None:
         """Delegate companion movement to the reusable engine brain."""
         vehicles = vehicles or []
+        enemies = enemies or []
         self.companion.update(
-            dt, atom, car, in_car, self.navigator, col_mask, vehicles
+            dt, atom, car, in_car, self.navigator, col_mask, vehicles, enemies
         )
 
     # Collision/navigation helpers live in engine.WorldNavigator so future
@@ -604,9 +627,10 @@ class NightDeliveryMission:
         for index, bandit in enumerate(self.bandits):
             bandit.home = pygame.Vector2(bandit.pos)
             bandit.nav = {"path": [], "goal": None, "timer": 0.0}
-            bandit.ammo = 30
-            bandit.magazine_size = 30
-            bandit.fire_cooldown = 0.4 + index * 0.15
+            # Use base pistol (Mathew 37) stats from HostileOfficer class
+            bandit.magazine_size = bandit.WEAPON_MAG_SIZE
+            bandit.ammo = bandit.WEAPON_MAG_SIZE
+            bandit.fire_cooldown = 0.4 + index * 0.15  # Staggered initial cooldown
             bandit.is_reloading = False
             bandit.reload_timer = 0.0
             if self.bandit_weapon_texture is not None:
