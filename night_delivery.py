@@ -342,6 +342,7 @@ class NightDeliveryMission:
             return
         player_pos = car.pos if in_car else atom.pos
         npc_cars = npc_cars or []
+        bandit_obstacles = (*npc_cars, car) if car is not None else tuple(npc_cars)
 
         # Copper is a companion only after the mission has started. Before the
         # intro dialogue she waits at the garage so her map marker stays put.
@@ -351,7 +352,7 @@ class NightDeliveryMission:
         if self.stage == self.STAGE_DRIVE:
             if player_pos.distance_to(self.bandit_spawn_center) <= self.BANDIT_TRIGGER_DISTANCE:
                 self.stage = self.STAGE_AMBUSH
-                self._prepare_bandits(col_mask, player_pos, npc_cars)
+                self._prepare_bandits(col_mask, player_pos, bandit_obstacles)
                 if self._bandits_prepared:
                     for bandit in self.bandits:
                         bandit.activate_combat()
@@ -362,7 +363,7 @@ class NightDeliveryMission:
             if not self._bandits_prepared:
                 if player_pos.distance_to(self.bandit_spawn_center) > self.BANDIT_TRIGGER_DISTANCE:
                     return
-                self._prepare_bandits(col_mask, player_pos, npc_cars)
+                self._prepare_bandits(col_mask, player_pos, bandit_obstacles)
                 if not self._bandits_prepared:
                     return
                 for bandit in self.bandits:
@@ -401,7 +402,7 @@ class NightDeliveryMission:
                     target_position=player_pos,
                     col_mask=col_mask,
                     pursue=True,
-                    vehicles=npc_cars,
+                    vehicles=bandit_obstacles,
                     navigator=self.navigator,
                     player_in_car=in_car,
                     player_car=car if in_car else None,

@@ -70,6 +70,7 @@ def resolve_npc_collisions(
     dt: float,
     *,
     push_strength: float = 0.5,
+    vehicles=(),
 ) -> None:
     """Resolve hard collisions between player and all NPCs, and between NPCs themselves.
     
@@ -89,11 +90,14 @@ def resolve_npc_collisions(
     
     # Collect all entities with positions
     entities = []
+    seen = set()
     if player and hasattr(player, 'pos'):
         entities.append(('player', player))
+        seen.add(id(player))
     for npc in npcs:
-        if getattr(npc, 'is_alive', True) and hasattr(npc, 'pos'):
+        if id(npc) not in seen and getattr(npc, 'is_alive', True) and hasattr(npc, 'pos'):
             entities.append(('npc', npc))
+            seen.add(id(npc))
     
     # Check all pairs
     for i in range(len(entities)):
@@ -112,8 +116,7 @@ def resolve_npc_collisions(
             
             if dist < 1e-6:
                 # Entities on top of each other - push in random direction
-                angle = random.uniform(0, 2 * math.pi)
-                delta = pygame.Vector2(math.cos(angle), math.sin(angle))
+                delta = pygame.Vector2(1, 0)
                 dist = 1e-6
             
             if dist < NPC_BODY_DIAMETER:
@@ -127,12 +130,14 @@ def resolve_npc_collisions(
                 
                 # Try to move entity A
                 new_pos_a = pos_a + half_push
-                if _can_stand_at_pos(new_pos_a, col_mask):
+                if _npc_segment_clear(pos_a, new_pos_a, col_mask, vehicles if type_a == 'npc' else (),
+                                      getattr(ent_a, 'collision_radius', NPC_BODY_RADIUS)):
                     ent_a.pos.update(new_pos_a)
                 
                 # Try to move entity B
                 new_pos_b = pos_b - half_push
-                if _can_stand_at_pos(new_pos_b, col_mask):
+                if _npc_segment_clear(pos_b, new_pos_b, col_mask, vehicles if type_b == 'npc' else (),
+                                      getattr(ent_b, 'collision_radius', NPC_BODY_RADIUS)):
                     ent_b.pos.update(new_pos_b)
 
 
@@ -143,6 +148,8 @@ def _can_stand_at_pos(pos: pygame.Vector2, col_mask, radius: int = NPC_BODY_RADI
     try:
         x, y = int(pos.x), int(pos.y)
         if not col_mask.get_rect().collidepoint(x, y):
+            return False
+        if _is_solid_pixel(col_mask.get_at((x, y))):
             return False
         # Check center and 8 points around circumference
         for angle_idx in range(8):
@@ -157,6 +164,32 @@ def _can_stand_at_pos(pos: pygame.Vector2, col_mask, radius: int = NPC_BODY_RADI
         return True
     except Exception:
         return True
+
+
+def _npc_position_clear(pos, col_mask, vehicles=(), radius=4):
+    if not _can_stand_at_pos(pos, col_mask, radius):
+        return False
+    for vehicle in vehicles or ():
+        if vehicle is None or not getattr(vehicle, "is_alive", True):
+            continue
+        if getattr(vehicle, "is_pedestrian", False) or not hasattr(vehicle, "pos"):
+            continue
+        width, height = traffic._base_vehicle_size(vehicle)
+        local = (pygame.Vector2(pos) - pygame.Vector2(vehicle.pos)).rotate(
+            -float(getattr(vehicle, "angle", 0))
+        )
+        dx = max(abs(local.x) - width / 2, 0)
+        dy = max(abs(local.y) - height / 2, 0)
+        if dx * dx + dy * dy <= radius * radius:
+            return False
+    return True
+
+
+def _npc_segment_clear(start, end, col_mask, vehicles=(), radius=4):
+    start, end = pygame.Vector2(start), pygame.Vector2(end)
+    steps = max(1, math.ceil(start.distance_to(end)))
+    return all(_npc_position_clear(start.lerp(end, i / steps), col_mask, vehicles, radius)
+               for i in range(1, steps + 1))
 
 
 def _has_clear_line_of_sight(start, end, col_mask):
@@ -4705,75 +4738,51 @@ class HostileOfficer:
             pass  # Fallback to circle drawing
 
     def _can_move_to(self, new_pos, col_mask, vehicles) -> bool:
-        """Check if position is valid (no wall collision, no vehicle collision)."""
-        # Wall collision
-        if col_mask is not None:
-            mask_x, mask_y = int(new_pos.x), int(new_pos.y)
-            if (
-                not col_mask.get_rect().collidepoint(mask_x, mask_y)
-                or self._is_wall_pixel(col_mask, mask_x, mask_y)
-            ):
-                return False
-        
-        # Vehicle collision
-        for vehicle in vehicles or ():
-            if not getattr(vehicle, "is_alive", True):
-                continue
-            # Approximate vehicle as rotated rectangle
-            if self._check_vehicle_collision(new_pos, vehicle):
-                return False
-        
-        return True
-
-    def _is_wall_pixel(self, col_mask, x, y) -> bool:
-        """Check if pixel is a wall (red)."""
-        try:
-            pixel = col_mask.get_at((x, y))
-            return _is_solid_pixel(pixel)
-        except Exception:
-            return False
-
-    def _check_vehicle_collision(self, pos, vehicle) -> bool:
-        """Check collision with a vehicle's rotated bounds."""
-        try:
-            # Vehicle dimensions (96x48 for standard cars)
-            vw, vh = 96, 48
-            rel = pos - vehicle.pos
-            # Rotate into vehicle local space
-            angle_rad = math.radians(-vehicle.angle)
-            local_x = rel.x * math.cos(angle_rad) - rel.y * math.sin(angle_rad)
-            local_y = rel.x * math.sin(angle_rad) + rel.y * math.cos(angle_rad)
-            # Check with margin
-            margin = self.collision_radius + 4
-            return abs(local_x) < (vw / 2 + margin) and abs(local_y) < (vh / 2 + margin)
-        except Exception:
-            return False
+        return _npc_position_clear(new_pos, col_mask, vehicles, self.collision_radius)
 
     def _slide_move(self, desired_pos, col_mask, vehicles) -> pygame.Vector2:
-        """Attempt move with wall sliding, substepping so thin walls can't be skipped."""
-        start = pygame.Vector2(self.pos)
-        total = pygame.Vector2(desired_pos) - start
-        distance = total.length()
-        if distance <= 1e-9:
-            return start
-        steps = max(1, math.ceil(distance / 8.0))
+        """Move in short steps and slide consistently around blocked edges."""
+        current = pygame.Vector2(self.pos)
+        total = pygame.Vector2(desired_pos) - current
+        if total.length_squared() < 1e-9:
+            return current
+        steps = max(1, math.ceil(total.length() / 4))
         step = total / steps
-        step_x = pygame.Vector2(step.x, 0)
-        step_y = pygame.Vector2(0, step.y)
-        current = start
+        direction = step.normalize()
+        perpendicular = pygame.Vector2(-direction.y, direction.x)
+        side = getattr(self, "_avoid_side", 1)
         for _ in range(steps):
-            if self._can_move_to(current + step, col_mask, vehicles):
-                current = current + step
+            candidate = current + step
+            if _npc_segment_clear(current, candidate, col_mask, vehicles, self.collision_radius):
+                current = candidate
                 continue
-            # Wall sliding: try one axis at a time.
-            if step_x.length_squared() and self._can_move_to(current + step_x, col_mask, vehicles):
-                current = current + step_x
-                continue
-            if step_y.length_squared() and self._can_move_to(current + step_y, col_mask, vehicles):
-                current = current + step_y
-                continue
-            break
+            for sign in (side, -side):
+                preferred = perpendicular * sign
+                axes = sorted((pygame.Vector2(1, 0), pygame.Vector2(-1, 0),
+                               pygame.Vector2(0, 1), pygame.Vector2(0, -1)),
+                              key=lambda axis: axis.dot(preferred), reverse=True)
+                for tangent in ((preferred + direction * 0.25).normalize(),
+                                preferred, *(axis for axis in axes if axis.dot(preferred) > 0)):
+                    candidate = current + tangent * step.length()
+                    if _npc_segment_clear(current, candidate, col_mask, vehicles, self.collision_radius):
+                        current = candidate
+                        side = sign
+                        break
+                else:
+                    continue
+                break
+            else:
+                break
+        self._avoid_side = side
         return current
+
+    def _move_toward(self, goal, dt, col_mask, vehicles, navigator=None):
+        delta = pygame.Vector2(goal) - self.pos
+        if not delta.length_squared():
+            return
+        step = delta.normalize() * min(delta.length(), self.BASE_SPEED * max(0, dt))
+        self.pos = self._slide_move(self.pos + step, col_mask, vehicles)
+        self._smooth_rotate(math.degrees(math.atan2(delta.y, delta.x)), dt)
 
     def _smooth_rotate(self, target_angle: float, dt: float, turn_rate: float | None = None) -> None:
         """Smoothly rotate toward target angle using shortest arc."""
@@ -4846,6 +4855,10 @@ class HostileOfficer:
             self.death_timer = max(0.0, self.death_timer - dt)
             return
         
+        vehicles = tuple(vehicles or ())
+        if player_car is not None and all(vehicle is not player_car for vehicle in vehicles):
+            vehicles += (player_car,)
+
         if not pursue or target_position is None:
             # Idle behavior - return to home (only in GUARD state)
             if self.ai_state == "guard":
@@ -4893,9 +4906,6 @@ class HostileOfficer:
                 # Strafe perpendicular to target
                 strafe = pygame.Vector2(-to_target.y, to_target.x).normalize()
                 move_dir = strafe * self.strafe_direction
-                # Occasionally switch strafe direction
-                if random.random() < 0.02:
-                    self.strafe_direction *= -1
                 # If lost LOS, try to regain it
                 if navigator and not navigator.line_clear(self.pos, target, col_mask):
                     self.combat_state = "approach"
@@ -4904,51 +4914,21 @@ class HostileOfficer:
             to_home = self.home - self.pos
             if to_home.length() > 30.0:
                 move_dir = to_home.normalize()
-            else:
-                # Random idle movement near home
-                if random.random() < 0.01:
-                    angle = random.uniform(0, 2 * math.pi)
-                    move_dir = pygame.Vector2(math.cos(angle), math.sin(angle))
         
         # Separation from other bandits (handled by mission via external force)
         
         # Apply movement with physics
         if move_dir.length_squared() > 0:
-            # Smooth rotation toward movement direction
             target_move_angle = math.degrees(math.atan2(move_dir.y, move_dir.x))
-            self._smooth_rotate(target_move_angle, dt)
+            facing = (math.degrees(math.atan2(to_target.y, to_target.x))
+                      if self.ai_state == "combat" else target_move_angle)
+            self._smooth_rotate(facing, dt)
             self.move_angle = target_move_angle
             
             # Calculate step
             step = move_dir * desired_speed * dt
             new_pos = self.pos + step
             
-            # Use navigator for pathfinding around obstacles if stuck
-            if navigator and not self._can_move_to(new_pos, col_mask, vehicles):
-                if self.nav.get("timer", 0) <= 0:
-                    self.nav["path"] = navigator.plan_path(
-                        self.pos, target if self.ai_state == "combat" else self.home, 
-                        col_mask, vehicles=vehicles
-                    )
-                    self.nav["goal"] = target if self.ai_state == "combat" else self.home
-                    self.nav["timer"] = 0.3
-                else:
-                    self.nav["timer"] = max(0.0, self.nav.get("timer", 0) - dt)
-                
-                path = self.nav.get("path", [])
-                if path:
-                    next_waypoint = path[0]
-                    to_waypoint = next_waypoint - self.pos
-                    if to_waypoint.length() < 20:
-                        path.pop(0)
-                    else:
-                        move_dir = to_waypoint.normalize()
-                        target_move_angle = math.degrees(math.atan2(move_dir.y, move_dir.x))
-                        self._smooth_rotate(target_move_angle, dt)
-                        step = move_dir * desired_speed * dt
-                        new_pos = self.pos + step
-            
-            # Final position with sliding
             self.pos = self._slide_move(new_pos, col_mask, vehicles)
         else:
             self.move_angle = self.angle
@@ -11958,7 +11938,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
                 weapons=weapons,
                 col_mask=col_mask,
                 shot_sound=game_audio.weapon_sounds.get("shot"),
-                npc_cars=npc_cars,
+                npc_cars=collision_obstacles(npc_cars, parked_cars, car),
             )
             mission_reward = night_delivery.consume_reward()
             if mission_reward:
@@ -11992,7 +11972,10 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
                 all_npcs.extend(hostile_officers)
                 all_npcs.extend(ambient_pedestrians)
                 all_npcs.extend(fleeing_drivers)
-                resolve_npc_collisions(atom, all_npcs, col_mask, frame_scale)
+                resolve_npc_collisions(
+                    atom, all_npcs, col_mask, frame_scale,
+                    vehicles=(*collision_obstacles(npc_cars, parked_cars, car), car),
+                )
             
             pedestrians = (
                 *fleeing_drivers, *hostile_officers, *ambient_pedestrians
