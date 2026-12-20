@@ -315,6 +315,15 @@ def load_game_save(path=None):
         "game_time": game_time,
         "last_mission": values.get("last_mission", "Вільний режим")
         if isinstance(values.get("last_mission", "Вільний режим"), str) else "Вільний режим",
+        "mission_title": values.get("mission_title")
+        if isinstance(values.get("mission_title"), str) and values.get("mission_title")
+        else (
+            values.get("last_mission", "Вільний режим")
+            if isinstance(values.get("last_mission", "Вільний режим"), str)
+            else "Вільний режим"
+        ),
+        "saved_at": values.get("saved_at", "")
+        if isinstance(values.get("saved_at", ""), str) else "",
         "shop_income_day": _bounded_int(values.get("shop_income_day"), 0, 0, 2**31 - 1),
         "collected_treasures": treasures,
         "distance_streak": _finite_number(values.get("distance_streak")),

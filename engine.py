@@ -115,8 +115,28 @@ def resolve_npc_collisions(
             dist = delta.length()
             
             if dist < 1e-6:
-                # Entities on top of each other - push in random direction
+                # Entities on top of each other - pick a clear separation direction
                 delta = pygame.Vector2(1, 0)
+                for candidate_dir in (
+                    pygame.Vector2(1, 0),
+                    pygame.Vector2(-1, 0),
+                    pygame.Vector2(0, 1),
+                    pygame.Vector2(0, -1),
+                ):
+                    rad_a = getattr(ent_a, 'collision_radius', NPC_BODY_RADIUS)
+                    rad_b = getattr(ent_b, 'collision_radius', NPC_BODY_RADIUS)
+                    if (
+                        _npc_segment_clear(
+                            pos_a, pos_a + candidate_dir * (NPC_BODY_DIAMETER * 0.5),
+                            col_mask, vehicles if type_a == 'npc' else (), rad_a,
+                        )
+                        or _npc_segment_clear(
+                            pos_b, pos_b - candidate_dir * (NPC_BODY_DIAMETER * 0.5),
+                            col_mask, vehicles if type_b == 'npc' else (), rad_b,
+                        )
+                    ):
+                        delta = candidate_dir
+                        break
                 dist = 1e-6
             
             if dist < NPC_BODY_DIAMETER:
@@ -4668,14 +4688,19 @@ class HostileOfficer:
     COMBAT_MAX_DIST = 220.0              # maximum combat distance
     COMBAT_PREFERRED_DIST = 180.0        # preferred combat distance
     
-    # Shooting constraints (no aimbot)
+    # Shooting constraints & continuous burst fire (no aimbot)
     MAX_FIRE_ANGLE_DIFF = math.radians(12)  # 12 degrees max angle diff to fire
     REACTION_DELAY_MIN = 0.35  # seconds
     REACTION_DELAY_MAX = 0.7   # seconds
-    
+    BURST_SHOTS_MIN = 3
+    BURST_SHOTS_MAX = 4
+    BURST_FIRE_INTERVAL = 0.25  # seconds between shots inside a burst
+    BURST_PAUSE = 1.1           # seconds pause between bursts
+    BURST_FIRE_RANGE = 380.0    # continuous burst range when player is visible
+
     # Weapon stats (base pistol / Mathew 37 - no upgrades)
     WEAPON_DAMAGE = 34.0
-    WEAPON_FIRE_DELAY = 1.0
+    WEAPON_FIRE_DELAY = BURST_FIRE_INTERVAL
     WEAPON_MAG_SIZE = 7
     WEAPON_RELOAD_TIME = 1.55
     WEAPON_PROJECTILE_SPEED = PLAYER_PROJECTILE_SPEED
@@ -4710,14 +4735,19 @@ class HostileOfficer:
         self.preferred_distance = self.COMBAT_PREFERRED_DIST
         self.min_distance = self.COMBAT_MIN_DIST
         self.max_distance = self.COMBAT_MAX_DIST
-        self.strafe_direction = 1  # -1 or 1
+        self.strafe_direction = 1 if random.random() < 0.5 else -1  # -1 or 1
+        self._strafe_timer = random.uniform(1.8, 3.0)
+        self._avoid_side = 1
         self.last_shot_time = 0.0
-        
-        # Ammo & reload (base pistol stats)
+        self.aim_vector = pygame.Vector2(1, 0)
+
+        # Ammo, reload & continuous burst state (base pistol stats)
         self.magazine_size = self.WEAPON_MAG_SIZE
         self.ammo = self.WEAPON_MAG_SIZE
         self.is_reloading = False
         self.reload_timer = 0.0
+        self.burst_shots_left = random.randint(self.BURST_SHOTS_MIN, self.BURST_SHOTS_MAX)
+        self.wants_to_fire = False
         
         # Reaction delay (randomized per bandit to avoid synchronized volleys)
         self._reaction_delay = random.uniform(self.REACTION_DELAY_MIN, self.REACTION_DELAY_MAX)
@@ -4810,6 +4840,51 @@ class HostileOfficer:
         diff = (target_angle - self.aim_angle + 180) % 360 - 180
         return diff
 
+    def register_shot(self) -> None:
+        """Record one fired bullet and advance the 3–4 shot burst cycle."""
+        self.wants_to_fire = False
+        self.ammo = max(0, int(self.ammo) - 1)
+        self.burst_shots_left -= 1
+        self.last_shot_time = time.monotonic()
+        if self.ammo <= 0:
+            self.is_reloading = True
+            self.reload_timer = self.WEAPON_RELOAD_TIME
+            self.burst_shots_left = random.randint(self.BURST_SHOTS_MIN, self.BURST_SHOTS_MAX)
+            self.fire_cooldown = self.BURST_PAUSE
+        elif self.burst_shots_left <= 0:
+            self.burst_shots_left = random.randint(self.BURST_SHOTS_MIN, self.BURST_SHOTS_MAX)
+            self.fire_cooldown = self.BURST_PAUSE
+        else:
+            self.fire_cooldown = self.BURST_FIRE_INTERVAL
+
+    def _steer_around_obstacle(
+        self, desired_dir: pygame.Vector2, probe_dist: float, col_mask, vehicles
+    ) -> pygame.Vector2:
+        """Steer smoothly along a perpendicular tangent when direct path is blocked."""
+        if desired_dir.length_squared() < 1e-9 or col_mask is None:
+            return desired_dir
+        direction = desired_dir.normalize()
+        probe = max(14.0, probe_dist)
+        if _npc_segment_clear(
+            self.pos, self.pos + direction * probe, col_mask, vehicles, self.collision_radius
+        ):
+            return direction
+        perpendicular = pygame.Vector2(-direction.y, direction.x)
+        side = getattr(self, "_avoid_side", 1)
+        for sign in (side, -side):
+            preferred = perpendicular * sign
+            for tangent in (
+                (preferred + direction * 0.25).normalize(),
+                preferred,
+                (preferred - direction * 0.2).normalize(),
+            ):
+                if _npc_segment_clear(
+                    self.pos, self.pos + tangent * probe, col_mask, vehicles, self.collision_radius
+                ):
+                    self._avoid_side = sign
+                    return tangent
+        return direction
+
     def activate_combat(self) -> None:
         """Activate combat state for this bandit (called by mission when group triggers)."""
         if self.ai_state == "guard":
@@ -4819,6 +4894,8 @@ class HostileOfficer:
             self._time_since_target_acquired = 0.0
             # New random reaction delay for this engagement
             self._reaction_delay = random.uniform(self.REACTION_DELAY_MIN, self.REACTION_DELAY_MAX)
+            if self.burst_shots_left <= 0:
+                self.burst_shots_left = random.randint(self.BURST_SHOTS_MIN, self.BURST_SHOTS_MAX)
 
     def update(
         self,
@@ -4831,158 +4908,169 @@ class HostileOfficer:
         navigator=None,
         player_in_car=False,
         player_car=None,
-        # Backward compatibility for old call signature:
-        # update(frame_scale, player_position, col_mask, pursue=..., vehicles=...)
         frame_scale=None,
     ) -> None:
-        """Full physics update with combat AI state machine.
-        
-        Supports both new signature (dt, target_position, col_mask, **kwargs)
-        and old signature (frame_scale, player_position, col_mask, pursue=..., vehicles=...).
+        """Full physics update with aggressive combat AI and burst-fire intent.
+
+        Note: Actual projectile spawning is performed by the caller (mission or
+        ``update_combat_system``), which reads ``self.wants_to_fire`` and calls
+        ``self.register_shot()`` when a bullet is created.
         """
-        # Detect old call signature
-        if frame_scale is not None:
-            dt = dt_or_frame_scale
-        elif target_position is not None and not pursue and isinstance(pursue, bool):
-            dt = dt_or_frame_scale
-        else:
-            dt = dt_or_frame_scale
-        
+        dt = max(0.0, float(dt_or_frame_scale))
+
         self.fire_cooldown = max(0.0, self.fire_cooldown - dt)
         self.blood_event_cooldown = max(0.0, self.blood_event_cooldown - dt)
-        
+        self.wants_to_fire = False
+
         if not self.is_alive:
             self.death_timer = max(0.0, self.death_timer - dt)
             return
-        
+
+        if self.is_reloading:
+            self.reload_timer = max(0.0, self.reload_timer - dt)
+            if self.reload_timer <= 0.0:
+                self.is_reloading = False
+                self.ammo = self.magazine_size
+                if self.burst_shots_left <= 0:
+                    self.burst_shots_left = random.randint(
+                        self.BURST_SHOTS_MIN, self.BURST_SHOTS_MAX
+                    )
+
         vehicles = tuple(vehicles or ())
         if player_car is not None and all(vehicle is not player_car for vehicle in vehicles):
             vehicles += (player_car,)
 
         if not pursue or target_position is None:
-            # Idle behavior - return to home (only in GUARD state)
             if self.ai_state == "guard":
                 to_home = self.home - self.pos
                 if to_home.length() > 20.0:
                     self._move_toward(self.home, dt, col_mask, vehicles, navigator)
             return
-        
+
         target = pygame.Vector2(target_position)
         to_target = target - self.pos
         dist = to_target.length()
-        
+
         if dist < 1.0:
             return
-        
+
         # GUARD -> COMBAT transition check (player proximity)
         if self.ai_state == "guard":
             if dist <= self.GUARD_TO_COMBAT_PLAYER_DIST:
                 self.activate_combat()
-        
-        # If in combat, update target tracking
+
         if self.ai_state == "combat":
             self._has_target = True
             self._time_since_target_acquired += dt
         else:
             self._has_target = False
             self._time_since_target_acquired = 0.0
-        
-        # Determine combat behavior based on distance (only in COMBAT state)
+
+        # Aggressive combat positioning: close in to 140–220 px, never retreat backwards
+        has_los = (
+            navigator.line_clear(self.pos, target, col_mask)
+            if (navigator is not None and col_mask is not None)
+            else _has_clear_line_of_sight(self.pos, target, col_mask)
+            if col_mask is not None
+            else True
+        )
         if self.ai_state == "combat":
-            if dist > self.max_distance:
+            if dist > self.max_distance or not has_los:
                 self.combat_state = "approach"
-            elif self.combat_state != "strafe":
-                self.combat_state = "strafe"
-                self.strafe_direction = 1 if random.random() < 0.5 else -1
-        
-        # Calculate desired movement
+            elif dist < self.min_distance:
+                # Hold close range and circle smoothly without retreating backward
+                self.combat_state = "hold"
+            else:
+                if self.combat_state != "strafe":
+                    self.combat_state = "strafe"
+                    self._strafe_timer = random.uniform(1.8, 3.0)
+                else:
+                    self._strafe_timer -= dt
+                    if self._strafe_timer <= 0.0:
+                        self.strafe_direction *= -1
+                        self._strafe_timer = random.uniform(1.8, 3.0)
+
         move_dir = pygame.Vector2(0, 0)
         desired_speed = self.COMBAT_SPEED if self.ai_state == "combat" else self.BASE_SPEED
-        
+
         if self.ai_state == "combat":
+            forward = to_target.normalize()
+            strafe = pygame.Vector2(-forward.y, forward.x) * self.strafe_direction
             if self.combat_state == "approach":
-                move_dir = to_target.normalize()
-            elif self.combat_state == "strafe":
-                # Strafe perpendicular to target
-                strafe = pygame.Vector2(-to_target.y, to_target.x).normalize()
-                move_dir = strafe * self.strafe_direction
-                # If lost LOS, try to regain it
-                if navigator and not navigator.line_clear(self.pos, target, col_mask):
-                    self.combat_state = "approach"
+                move_dir = forward
+            elif self.combat_state == "hold":
+                move_dir = strafe * 0.7
+            else:  # "strafe"
+                # Gently pull toward preferred distance (180 px) while strafing
+                dist_error = dist - self.preferred_distance
+                radial_bias = max(-0.25, min(0.35, dist_error / 80.0))
+                move_dir = strafe + forward * radial_bias
+                if move_dir.length_squared() > 0:
+                    move_dir.normalize_ip()
         else:
-            # GUARD state: patrol near home
             to_home = self.home - self.pos
             if to_home.length() > 30.0:
                 move_dir = to_home.normalize()
-        
-        # Separation from other bandits (handled by mission via external force)
-        
-        # Apply movement with physics
+
+        # Apply smooth obstacle-corner steering and solid collision movement
         if move_dir.length_squared() > 0:
-            target_move_angle = math.degrees(math.atan2(move_dir.y, move_dir.x))
-            facing = (math.degrees(math.atan2(to_target.y, to_target.x))
-                      if self.ai_state == "combat" else target_move_angle)
+            step_len = desired_speed * dt
+            steer_dir = self._steer_around_obstacle(
+                move_dir, max(step_len + 12.0, 20.0), col_mask, vehicles
+            )
+            target_move_angle = math.degrees(math.atan2(steer_dir.y, steer_dir.x))
+            facing = (
+                math.degrees(math.atan2(to_target.y, to_target.x))
+                if self.ai_state == "combat"
+                else target_move_angle
+            )
             self._smooth_rotate(facing, dt)
             self.move_angle = target_move_angle
-            
-            # Calculate step
-            step = move_dir * desired_speed * dt
-            new_pos = self.pos + step
-            
+
+            prev_pos = pygame.Vector2(self.pos)
+            new_pos = self.pos + steer_dir * step_len
             self.pos = self._slide_move(new_pos, col_mask, vehicles)
+            # Flip strafe side cleanly if blocked against a wall or car
+            if (
+                self.ai_state == "combat"
+                and self.combat_state in ("strafe", "hold")
+                and step_len > 0.5
+                and self.pos.distance_to(prev_pos) < step_len * 0.25
+            ):
+                self.strafe_direction *= -1
+                self._avoid_side *= -1
+                self._strafe_timer = random.uniform(1.5, 2.5)
         else:
             self.move_angle = self.angle
-        
-        # Combat aiming and shooting (only in COMBAT state with target)
+
+        # Keep aim locked smoothly onto the player and signal burst-fire readiness
         if self.ai_state == "combat" and self._has_target:
             target_angle = math.degrees(math.atan2(to_target.y, to_target.x))
-            
-            # Smooth aim rotation (no aimbot - rotates at limited speed)
             self._smooth_rotate_aim(target_angle, dt)
-            
-            # Check if aim is aligned enough to fire (within 12 degrees)
+            self.aim_vector = pygame.Vector2(
+                math.cos(math.radians(self.aim_angle)),
+                math.sin(math.radians(self.aim_angle)),
+            )
+
             aim_diff_deg = abs(self._get_aim_angle_diff(target_angle))
-            can_fire = aim_diff_deg < 12.0
-            
-            # Check reaction delay
+            can_fire = aim_diff_deg < math.degrees(self.MAX_FIRE_ANGLE_DIFF)
             reaction_ready = self._time_since_target_acquired >= self._reaction_delay
-            
-            # Update aim_vector for drawing weapon
-            self.aim_vector = pygame.Vector2(math.cos(math.radians(self.aim_angle)), 
-                                              math.sin(math.radians(self.aim_angle)))
-            
-            # Reload logic
-            if self.is_reloading:
-                self.reload_timer = max(0.0, self.reload_timer - dt)
-                if self.reload_timer <= 0.0:
-                    self.is_reloading = False
-                    self.ammo = self.magazine_size
-            else:
-                # Shooting logic
-                if can_fire and reaction_ready and self.fire_cooldown <= 0.0:
-                    if self.ammo <= 0:
-                        # Start reload
-                        self.is_reloading = True
-                        self.reload_timer = self.WEAPON_RELOAD_TIME
-                    else:
-                        # Fire! (actual projectile creation handled by caller/mission)
-                        self.fire_cooldown = self.WEAPON_FIRE_DELAY
-                        self.ammo -= 1
-                        self.last_shot_time = time.monotonic()
-                        if self.ammo <= 0:
-                            self.is_reloading = True
-                            self.reload_timer = self.WEAPON_RELOAD_TIME
+
+            if (
+                can_fire
+                and reaction_ready
+                and not self.is_reloading
+                and self.ammo > 0
+                and self.fire_cooldown <= 0.0
+                and (dist <= self.BURST_FIRE_RANGE or (has_los and dist <= self.WEAPON_RANGE))
+            ):
+                self.wants_to_fire = True
         else:
-            # Not in combat or no target - aim follows movement
             self.aim_angle = self.angle
-            self.aim_vector = pygame.Vector2(math.cos(math.radians(self.aim_angle)), 
-                                              math.sin(math.radians(self.aim_angle)))
-            # Reload if needed when not in combat
-            if self.is_reloading:
-                self.reload_timer = max(0.0, self.reload_timer - dt)
-                if self.reload_timer <= 0.0:
-                    self.is_reloading = False
-                    self.ammo = self.magazine_size
+            self.aim_vector = pygame.Vector2(
+                math.cos(math.radians(self.aim_angle)),
+                math.sin(math.radians(self.aim_angle)),
+            )
 
     def take_damage(self, amount: float, *, impact_vector=None) -> None:
         if not self.is_alive:
@@ -5018,53 +5106,6 @@ class HostileOfficer:
             pygame.draw.circle(screen, (220, 175, 135), center, 6)
         
         # Draw weapon (aimed at aim_angle)
-        weapon_texture = getattr(self, "weapon_texture", None)
-        if weapon_texture is not None:
-            aim = pygame.Vector2(getattr(self, "aim_vector", (0, -1)))
-            if aim.length_squared():
-                aim.normalize_ip()
-            rotation = math.degrees(math.atan2(-aim.x, -aim.y))
-            held = pygame.transform.rotate(weapon_texture, rotation)
-            held_center = (
-                center[0] + round(aim.x * 14),
-                center[1] + round(aim.y * 14),
-            )
-            screen.blit(held, held.get_rect(center=held_center))
-
-    def take_damage(self, amount: float, *, impact_vector=None) -> None:
-        if not self.is_alive:
-            return
-        if self.blood_event_cooldown <= 0.0:
-            direction = (
-                pygame.Vector2(impact_vector)
-                if impact_vector is not None else pygame.Vector2()
-            )
-            self.blood_event = (pygame.Vector2(self.pos), direction)
-            self.blood_event_cooldown = 12.0
-        self.health = max(0.0, self.health - max(0.0, amount))
-        if self.health <= 0:
-            self.is_alive = False
-            self.death_timer = 600.0
-
-    def draw(self, screen, offset_x: float, offset_y: float) -> None:
-        center = (round(self.pos.x + offset_x), round(self.pos.y + offset_y))
-        if not self.is_alive:
-            if self.death_timer <= 0:
-                return
-            pygame.draw.ellipse(screen, (105, 18, 22), (center[0] - 18, center[1] - 9, 36, 18))
-            return
-        
-        if self.image is not None and self.original_image is not None:
-            # Rotate sprite to face movement direction (like player)
-            rotated = pygame.transform.rotate(self.original_image, -self.angle)
-            rect = rotated.get_rect(center=center)
-            screen.blit(rotated, rect)
-        else:
-            # Fallback drawing
-            pygame.draw.circle(screen, (35, 45, 80), center, self.collision_radius)
-            pygame.draw.circle(screen, (220, 175, 135), center, 6)
-        
-        # Draw weapon
         weapon_texture = getattr(self, "weapon_texture", None)
         if weapon_texture is not None:
             aim = pygame.Vector2(getattr(self, "aim_vector", (0, -1)))
@@ -6824,13 +6865,18 @@ def save_slot_menu(screen, font, small_font, settings=None, trans_dict=None,
                 pygame.draw.arc(screen, (170, 180, 195), (lock.x + 2, lock.y - 6, 6, 10), 0, math.pi, 2)
                 pygame.draw.rect(screen, (170, 180, 195), lock, border_radius=2)
             screen.blit(label_surf, (row.x + (26 if i == 0 else 12), row.centery - label_surf.get_height() // 2))
-            center_x = row.x + min(180, row.width // 3)
-            right_width = min(155, row.width // 3)
+            center_x = row.x + min(190, row.width // 3)
+            right_width = min(160, row.width // 3)
             if slot["empty"]:
                 detail = detail_font.render("— ПОРОЖНІЙ СЛОТ —", True, (125, 137, 155))
+                detail_x = center_x + max(0, (row.right - right_width - center_x - detail.get_width()) // 2)
+                screen.blit(detail, (detail_x, row.centery - detail.get_height() // 2))
             else:
-                mission = _fit_save_text(body_font, slot["mission"], row.right - right_width - center_x - 8)
+                avail_w = max(40, row.right - right_width - center_x - 16)
+                mission = _fit_save_text(body_font, slot["mission"], avail_w)
                 detail = body_font.render(mission, True, (230, 236, 245))
+                detail_x = center_x + max(0, (avail_w - detail.get_width()) // 2)
+                screen.blit(detail, (detail_x, row.centery - detail.get_height() // 2))
                 cash = detail_font.render(f"${slot['money']}", True, (104, 211, 145))
                 stamp = str(slot["saved_at"]).replace("T", " ")
                 try:
@@ -6839,15 +6885,17 @@ def save_slot_menu(screen, font, small_font, settings=None, trans_dict=None,
                 except ValueError:
                     pass
                 date = detail_font.render(stamp, True, (170, 180, 195))
-                screen.blit(cash, (row.right - right_width, row.y + 4))
-                screen.blit(date, (row.right - right_width, row.y + 5 + cash.get_height()))
-            screen.blit(detail, (center_x, row.centery - detail.get_height() // 2))
+                screen.blit(cash, (row.right - 14 - cash.get_width(), row.y + 5))
+                screen.blit(date, (row.right - 14 - date.get_width(), row.y + 6 + cash.get_height()))
         footer = pygame.Rect(panel.x + 16, panel.bottom - 40, panel.width - 32, 28)
         pygame.draw.rect(screen, (25, 29, 38), footer, border_radius=4)
         legend = "[↑/↓] Вибір    [Enter] Завантажити    [Esc] Назад" if load_mode else "[↑/↓] Вибір    [Enter] Зберегти    [X / Del] Видалити    [Esc] Назад"
         hint = detail_font.render(legend, True, (190, 200, 215))
         screen.blit(hint, (footer.x + 8, footer.centery - hint.get_height() // 2))
         if confirmation:
+            dim = pygame.Surface(panel.size, pygame.SRCALPHA)
+            dim.fill((0, 0, 0, 130))
+            screen.blit(dim, panel.topleft)
             action, slot = confirmation
             message = (f"Видалити збереження зі Слота #{slot}?" if action == "delete"
                        else f"Перезаписати збереження у Слот #{slot}?")
@@ -8528,13 +8576,16 @@ def update_combat_system(
     ]
 
     player_position = car.pos if in_car else atom.pos
+    officer_dt = frame_scale / 60.0
     for officer in hostile_officers:
         officer.update(
-            frame_scale,
+            officer_dt,
             player_position,
             col_mask,
             pursue=bool(wanted.level),
             vehicles=vehicle_obstacles,
+            player_in_car=in_car,
+            player_car=car if in_car else None,
         )
     for npc in npc_cars:
         if getattr(npc, "is_police", False):
@@ -8590,22 +8641,32 @@ def update_combat_system(
                 police.fire_cooldown = 75.0
 
         for officer in hostile_officers:
+            dist = officer.pos.distance_to(target_position)
             if (
-                officer.pos.distance_to(target_position) > 650
+                not getattr(officer, "is_alive", True)
+                or getattr(officer, "is_reloading", False)
                 or officer.fire_cooldown > 0
+                or dist > 650
+                or (col_mask is not None and not _has_clear_line_of_sight(officer.pos, target_position, col_mask))
             ):
+                continue
+            if hasattr(officer, "wants_to_fire") and not officer.wants_to_fire:
                 continue
             projectile = create_projectile(
                 officer.pos,
                 target_position,
                 "police",
-                speed=17.0,
-                damage=16.0,
+                speed=PLAYER_PROJECTILE_SPEED,
+                damage=getattr(officer, "WEAPON_DAMAGE", 16.0),
+                texture=_player_projectile_texture(),
             )
             if projectile is not None:
                 projectiles.append(projectile)
                 _play_shot_sound(shot_sound)
-                officer.fire_cooldown = 60.0
+                if hasattr(officer, "register_shot"):
+                    officer.register_shot()
+                else:
+                    officer.fire_cooldown = 0.25
 
     remaining_projectiles = []
     for projectile in projectiles:
@@ -11973,7 +12034,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
                 all_npcs.extend(ambient_pedestrians)
                 all_npcs.extend(fleeing_drivers)
                 resolve_npc_collisions(
-                    atom, all_npcs, col_mask, frame_scale,
+                    None if in_car else atom, all_npcs, col_mask, frame_scale,
                     vehicles=(*collision_obstacles(npc_cars, parked_cars, car), car),
                 )
             

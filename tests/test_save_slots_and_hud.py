@@ -150,3 +150,25 @@ def test_continue_opens_slot_picker(storage, monkeypatch):
     assert main.start_open_world() is True
     assert launched[0]["continue_game"] is True
     assert launched[0]["save_data"]["money"] == 250
+
+
+def test_autosave_preserves_mission_title_and_bed_spawn(storage):
+    save_system.save_manual(1, state(500))
+    mission_state = state(1500)
+    mission_state["mission_title"] = "Нічна доставка"
+    mission_state["house_player"] = {"x": 723, "y": 128, "angle": 0}
+    save_system.save_autosave(mission_state)
+
+    auto_info = save_system.slot_info(save_system.AUTOSAVE)
+    assert not auto_info["empty"]
+    assert auto_info["money"] == 1500
+    assert auto_info["mission"] == "Нічна доставка"
+    assert save_system.load_slot(1)["money"] == 500
+
+    loaded = save_system.load_slot(save_system.AUTOSAVE)
+    assert loaded["mission_title"] == "Нічна доставка"
+    assert (loaded["house_player"]["x"], loaded["house_player"]["y"]) == (163.0, 158.0)
+
+    player = type("HousePlayer", (), {"pos": pygame.Vector2(500, 300)})()
+    assert engine.place_player_at_bed(player) == "HOUSE"
+    assert tuple(player.pos) == save_system.BED_SPAWN == (163, 158)

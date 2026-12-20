@@ -34,7 +34,7 @@ def slot_info(slot):
         "slot": slot,
         "empty": False,
         "money": data.get("money", 0),
-        "mission": data.get("mission_title", data.get("last_mission", "Вільний режим")),
+        "mission": data.get("mission_title") or data.get("last_mission") or "Вільний режим",
         "saved_at": data.get("saved_at", ""),
     }
 
