@@ -28,7 +28,7 @@ def get_glass_panel_surface(size: tuple[int, int], *, alpha: int = 205, radius: 
         (0, 0, width, max(1, height // 2)),
         border_radius=radius,
     )
-    panel.blit(sheen, (0, 0), special_flags=pygame.BLEND_RGBA_ADD)
+    panel.blit(sheen, (0, 0))
     return panel.copy()
 
 

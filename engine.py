@@ -7786,7 +7786,7 @@ def draw_interaction_prompt(
         (0, 0, body.width, body.height // 2),
         border_radius=12,
     )
-    canvas.blit(sheen, body.topleft, special_flags=pygame.BLEND_RGBA_ADD)
+    canvas.blit(sheen, body.topleft)
 
     # Cool inner rim and the signature orange accent keep the glass language.
     pygame.draw.rect(
@@ -7877,17 +7877,17 @@ def draw_return_to_companion_prompt(
     
     font = _cached_ui_font(None, 26, weight="semibold")
     
-    # Split text into parts for colored rendering
-    prefix = template.split("{name}")[0]
-    suffix = template.split("{name}")[1] if "{name}" in template else ""
-    
-    # Render parts separately
-    prefix_surf, _ = _render_stroked_text(font, prefix, (245, 248, 252))
-    name_surf, _ = _render_stroked_text(font, companion_name, accent_color)
-    suffix_surf, _ = _render_stroked_text(font, suffix, (245, 248, 252))
-    
-    # Calculate total width
-    total_width = prefix_surf.get_width() + name_surf.get_width() + suffix_surf.get_width() + 48
+    prefix, _, suffix = template.partition("{name}")
+    parts = []
+    text_width = 0
+    for text, color in ((prefix, (245, 248, 252)), (companion_name, accent_color),
+                        (suffix, (245, 248, 252))):
+        if not text:
+            continue
+        surface, pad = _render_stroked_text(font, text, color)
+        parts.append((surface, text_width - pad))
+        text_width += font.size(text)[0]
+    total_width = text_width + 48
     panel_height = 56
     
     screen_width, screen_height = screen.get_size()
@@ -7928,7 +7928,7 @@ def draw_return_to_companion_prompt(
         (0, 0, body.width, body.height // 2),
         border_radius=12,
     )
-    canvas.blit(sheen, body.topleft, special_flags=pygame.BLEND_RGBA_ADD)
+    canvas.blit(sheen, body.topleft)
     
     # Inner rim and accent
     pygame.draw.rect(
@@ -7937,14 +7937,11 @@ def draw_return_to_companion_prompt(
     accent = pygame.Rect(body.left + 3, body.top + 8, 4, body.height - 16)
     pygame.draw.rect(canvas, (*accent_color, 255), accent, border_radius=2)
     
-    # Blit text parts
+    # Position each outlined part by its glyph width, excluding its padding.
     x = body.left + 24
-    y = body.centery
-    for surf in (prefix_surf, name_surf, suffix_surf):
-        canvas.blit(surf, (x - surf.get_width() // 2 if surf is name_surf else x,
-                           y - surf.get_height() // 2))
-        x += surf.get_width()
-    
+    for surface, offset in parts:
+        canvas.blit(surface, (x + offset, body.centery - surface.get_height() // 2))
+
     if alpha < 255:
         canvas.set_alpha(alpha)
     screen.blit(canvas, (panel.x - pad, panel.y - pad))
@@ -8016,7 +8013,7 @@ def draw_mission_objective(
         (255, 255, 255, 15),
         (-20, -int(body.height * 0.5), int(body.width * 0.7), int(body.height * 1.0)),
     )
-    canvas.blit(sheen, body.topleft, special_flags=pygame.BLEND_RGBA_ADD)
+    canvas.blit(sheen, body.topleft)
     
     # Blit text centered
     text_x = (panel_width - text_surf.get_width()) // 2
