@@ -4465,6 +4465,7 @@ class HostileOfficer:
         self.home = pygame.Vector2(position)
         self.nav = {"path": [], "goal": None, "timer": 0.0}
         self.ai_state = "guard"  # "guard" or "combat"
+        self.combat_state = "approach"
         self.preferred_distance = self.COMBAT_PREFERRED_DIST
         self.min_distance = self.COMBAT_MIN_DIST
         self.max_distance = self.COMBAT_MAX_DIST

@@ -378,7 +378,7 @@ class NightDeliveryMission:
                 
                 # Update bandit with full physics and combat AI
                 bandit.update(
-                    dt=dt,
+                    dt / 60.0,
                     target_position=player_pos,
                     col_mask=col_mask,
                     pursue=True,
@@ -390,6 +390,7 @@ class NightDeliveryMission:
                 
                 # Update aim vector for drawing/shooting (handled in bandit.update now)
 
+                dist_to_player = bandit.pos.distance_to(player_pos)
                 has_los = self._line_clear(bandit.pos, player_pos, col_mask)
 
                 # Magazine + reload cycle handled in bandit.update()
