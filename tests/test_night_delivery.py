@@ -212,18 +212,18 @@ class NightDeliveryTests(unittest.TestCase):
         self.assertEqual(tuple(companion.pos), (110, 210))
         self.assertFalse(mission.copper_in_car)
 
-    def test_ambush_starts_at_entrance_without_dialogue(self):
+    def test_ambush_starts_within_250_pixels_of_entrance(self):
         mission = _make_mission(stage=night_delivery.NightDeliveryMission.STAGE_DRIVE)
         mission._update_copper_ai = lambda *args: None
         entrance = pygame.Vector2(constants.GUNSHOP_POS)
-        atom = SimpleNamespace(pos=entrance + pygame.Vector2(91, 0))
+        atom = SimpleNamespace(pos=entrance + pygame.Vector2(251, 0))
         car = SimpleNamespace(pos=pygame.Vector2(0, 0))
         args = dict(atom=atom, car=car, in_car=False, wanted=None,
                     projectiles=[], weapons=None)
         mission.update(0.1, **args)
         self.assertEqual(mission.stage, mission.STAGE_DRIVE)
         self.assertFalse(mission.bandits)
-        atom.pos = entrance + pygame.Vector2(90, 0)
+        atom.pos = entrance + pygame.Vector2(250, 0)
         mission.update(0.1, **args)
         self.assertEqual(mission.stage, mission.STAGE_AMBUSH)
         self.assertEqual(len(mission.bandits), 4)

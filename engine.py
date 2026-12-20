@@ -1048,7 +1048,7 @@ class CompanionAI:
         self._interior_sprite_source = None
         self._interior_sprite = None
         try:
-            raw = load_image("characters/copper_companion.png", alpha=True)
+            raw = load_image("characters/copper.png", alpha=True)
             self.original_image = pygame.transform.scale(raw, (self.SPRITE_SIZE, self.SPRITE_SIZE))
             self.image = self.original_image
         except (pygame.error, OSError):
@@ -1209,32 +1209,12 @@ class CompanionAI:
         
         return best_target
 
-    def _find_passenger_door_pos(self, car, col_mask, vehicles) -> pygame.Vector2:
-        """Find walkable position at passenger door (right side of car)."""
-        angle = getattr(car, "angle", 0)
-        forward = pygame.Vector2(1, 0).rotate(-angle + 180)
-        right = pygame.Vector2(-forward.y, forward.x)
-        
-        candidates = [
-            right * 48, right * 62,
-            right * 48 + forward * 24, right * 48 - forward * 24,
-            right * 62 + forward * 24, right * 62 - forward * 24,
-        ]
-        
-        for offset in candidates:
-            candidate = pygame.Vector2(car.pos) + offset
-            if self._can_stand_at(candidate, col_mask, vehicles):
-                return candidate
-        
-        fallback = car.navigator.find_walkable_position(
-            pygame.Vector2(car.pos) + right * 48, col_mask
-        ) if hasattr(car, 'navigator') else None
-        if fallback and self._can_stand_at(fallback, col_mask, vehicles):
-            return fallback
-        return pygame.Vector2(car.pos) + right * 48
+    def _find_passenger_door_pos(self, car, col_mask, vehicles):
+        """Return a clear position beside the passenger door, if one exists."""
+        return _safe_car_exit_position(None, car, col_mask, vehicles)
 
-    def exit_position(self, car, navigator, col_mask, vehicles=()) -> pygame.Vector2:
-        return self._find_passenger_door_pos(car, col_mask, vehicles)
+    def exit_position(self, car, navigator, col_mask, vehicles=(), avoid_positions=()):
+        return _safe_car_exit_position(None, car, col_mask, vehicles, avoid_positions)
 
     def _check_vehicle_collision_on_segment(self, start_pos, end_pos, vehicles) -> bool:
         """Check if segment intersects any vehicle collision box."""
@@ -1301,11 +1281,17 @@ class CompanionAI:
         
         if not in_car and self._prev_in_car:
             # Player just exited the car: companion steps out
+            if self.in_car:
+                exit_pos = self.exit_position(car, navigator, col_mask, vehicles, (player_pos,))
+                if exit_pos is None:
+                    # Stay seated until there is room to step out.
+                    self.pos.update(car.pos)
+                    return
+                self.pos.update(exit_pos)
             self.in_car = False
             self._player_entered_car = False
             self._target_car = None
             self._transition_state(self.STATE_FOLLOW)
-            self.pos.update(self.exit_position(car, navigator, col_mask, vehicles))
             self._prev_in_car = False
             return
         
@@ -1378,6 +1364,9 @@ class CompanionAI:
             # Run to passenger door
             if self._target_car is not None:
                 target_pos = self._find_passenger_door_pos(self._target_car, col_mask, vehicles)
+                if target_pos is None:
+                    self.velocity.update(0, 0)
+                    return
                 dist_to_target = self.pos.distance_to(target_pos)
                 
                 if dist_to_target < self.CAR_ENTER_DIST:
@@ -8265,47 +8254,45 @@ def draw_house_scene(screen, house_visual, house_info, atom_h, small_font, t, co
     draw_interior_scene(screen, house_visual, atom_h, other_actor=companion)
 
 
-def _safe_car_exit_position(atom, car, col_mask=None, other_cars=()):
+def _safe_car_exit_position(atom, car, col_mask=None, other_cars=(), avoid_positions=()):
+    """Find space for a pedestrian outside the car and all nearby obstacles."""
+    if car is None:
+        return None
     forward = pygame.Vector2(1, 0).rotate(-car.angle + 180)
     side = pygame.Vector2(-forward.y, forward.x)
-    candidate_offsets = (
-        side * 58,
-        -side * 58,
-        side * 70,
-        -side * 70,
-        forward * 58,
-        -forward * 58,
-    )
+    offsets = []
+    for distance in (48, 58, 70, 90, 110):
+        offsets.extend((side * distance, -side * distance))
+    for distance in (58, 75, 95):
+        offsets.extend((forward * distance, -forward * distance))
+
+    radius = 9.0
+    samples = [(0, 0)] + [
+        (round(math.cos(i * math.tau / 8) * radius),
+         round(math.sin(i * math.tau / 8) * radius))
+        for i in range(8)
+    ]
+    obstacles = [car] + [v for v in (other_cars or ()) if v is not car]
 
     def clear(candidate):
-        samples = (
-            pygame.Vector2(), pygame.Vector2(8, 0), pygame.Vector2(-8, 0),
-            pygame.Vector2(0, 8), pygame.Vector2(0, -8),
-        )
         if col_mask is not None:
-            for offset in samples:
-                point = candidate + offset
-                x, y = round(point.x), round(point.y)
-                if not col_mask.get_rect().collidepoint(x, y):
+            for dx, dy in samples:
+                point = (round(candidate.x) + dx, round(candidate.y) + dy)
+                if not col_mask.get_rect().collidepoint(point) or _is_solid_pixel(col_mask.get_at(point)):
                     return False
-                pixel = col_mask.get_at((x, y))
-                if _is_solid_pixel(pixel):
-                    return False
+        for vehicle in obstacles:
+            if not getattr(vehicle, "is_alive", True):
+                continue
+            local = (candidate - pygame.Vector2(vehicle.pos)).rotate(-getattr(vehicle, "angle", 0))
+            dx = max(abs(local.x) - 46, 0)
+            dy = max(abs(local.y) - 22, 0)
+            if dx * dx + dy * dy < radius * radius:
+                return False
+        return all(candidate.distance_squared_to(pos) >= (radius * 2) ** 2
+                   for pos in avoid_positions)
 
-        relative = (candidate - car.pos).rotate(car.angle)
-        if abs(relative.x) < 46 and abs(relative.y) < 22:
-            return False
-        return all(
-            not getattr(obstacle, "is_alive", True)
-            or candidate.distance_to(obstacle.pos) >= 45
-            for obstacle in (other_cars or ())
-        )
-
-    for offset in candidate_offsets:
-        candidate = pygame.Vector2(car.pos) + offset
-        if clear(candidate):
-            return candidate
-    return None
+    return next((pygame.Vector2(car.pos) + offset for offset in offsets
+                 if clear(pygame.Vector2(car.pos) + offset)), None)
 
 
 def handle_car_logic(atom, car, in_car, col_mask=None, other_cars=()):
@@ -9498,7 +9485,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
     if not isinstance(saved_night_delivery, dict):
         saved_night_delivery = {}
     copper_sprite = pygame.transform.scale(
-        load_image("characters/copper_companion.png", alpha=True), (16, 16)
+        load_image("characters/copper.png", alpha=True), (16, 16)
     )
     night_delivery = _night_delivery.NightDeliveryMission(
         copper_sprite=copper_sprite,

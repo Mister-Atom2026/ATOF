@@ -91,6 +91,8 @@ def _wrap(text: str, font: pygame.font.Font, width: int) -> list[str]:
 class NightDeliveryMission:
     """Машина станів місії «Нічна доставка», керована з engine.run_open_world."""
 
+    BANDIT_TRIGGER_DISTANCE = 250.0
+
     STAGE_NOT_STARTED = 0
     STAGE_PICKUP_UZI = 1
     STAGE_DRIVE = 2
@@ -347,7 +349,7 @@ class NightDeliveryMission:
             self._update_copper_ai(dt / 60.0, atom, car, in_car, col_mask, npc_cars, self.bandits)
 
         if self.stage == self.STAGE_DRIVE:
-            if player_pos.distance_to(pygame.Vector2(constants.GUNSHOP_POS)) <= 90:
+            if player_pos.distance_to(self.bandit_spawn_center) <= self.BANDIT_TRIGGER_DISTANCE:
                 self.stage = self.STAGE_AMBUSH
                 self._prepare_bandits(col_mask, player_pos, npc_cars)
                 if self._bandits_prepared:
@@ -358,6 +360,8 @@ class NightDeliveryMission:
         if self.stage == self.STAGE_AMBUSH:
             # Retry if the location was temporarily blocked.
             if not self._bandits_prepared:
+                if player_pos.distance_to(self.bandit_spawn_center) > self.BANDIT_TRIGGER_DISTANCE:
+                    return
                 self._prepare_bandits(col_mask, player_pos, npc_cars)
                 if not self._bandits_prepared:
                     return
