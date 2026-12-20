@@ -896,18 +896,31 @@ def _vehicle_exit_position(vehicle, col_mask, vehicles):
     return None
 
 
-def _actor_slide(start, destination, col_mask, vehicles):
-    """Move in short steps, sliding along a blocked axis."""
+def _actor_slide(start, destination, col_mask, vehicles, *, actors=(), separation=18.0):
+    """Move in short steps, sliding along walls and keeping space between actors."""
     current = pygame.Vector2(start)
     delta = pygame.Vector2(destination) - current
     steps = max(1, math.ceil(delta.length() / 4.0))
     step = delta / steps
+    actor_positions = tuple(pygame.Vector2(pos) for pos in actors)
+
+    def can_step(candidate):
+        if not _actor_can_stand(candidate, col_mask, vehicles):
+            return False
+        for pos in actor_positions:
+            distance = candidate.distance_squared_to(pos)
+            if distance < separation ** 2 and distance < current.distance_squared_to(pos) - 1e-6:
+                return False
+            if distance < separation ** 2 and current.distance_squared_to(pos) >= separation ** 2:
+                return False
+        return True
+
     for _ in range(steps):
-        if _actor_can_stand(current + step, col_mask, vehicles):
+        if can_step(current + step):
             current += step
             continue
         for axis in (pygame.Vector2(step.x, 0), pygame.Vector2(0, step.y)):
-            if axis.length_squared() and _actor_can_stand(current + axis, col_mask, vehicles):
+            if axis.length_squared() and can_step(current + axis):
                 current += axis
     return current
 
@@ -991,6 +1004,8 @@ class CompanionAI:
         self.in_car = False
         self._prev_in_car = False
         self._scene = "CITY"
+        self._avoid_position = None
+        self._actor_clearance = 18.0
         self.speed = float(speed)
         self.follow_distance = float(follow_distance)
         self.side_offset = float(side_offset)
@@ -1106,7 +1121,9 @@ class CompanionAI:
             return False
 
     def _slide_move(self, desired_pos, col_mask, vehicles) -> pygame.Vector2:
-        return _actor_slide(self.pos, desired_pos, col_mask, vehicles)
+        actors = () if self._avoid_position is None else (self._avoid_position,)
+        return _actor_slide(self.pos, desired_pos, col_mask, vehicles,
+                            actors=actors, separation=self._actor_clearance)
 
     def _smooth_rotate(self, target_angle: float, dt: float, turn_rate: float | None = None) -> None:
         """Smoothly rotate toward target angle using shortest arc."""
@@ -1263,6 +1280,8 @@ class CompanionAI:
         vehicles = vehicles or []
         enemies = enemies or []
         player_pos = pygame.Vector2(atom.pos)
+        self._avoid_position = player_pos
+        self._actor_clearance = 42.0 if self._scene == "HOUSE" else 18.0
         dist_to_player = self.pos.distance_to(player_pos)
         
         # Update breadcrumbs trail (only after mission started, i.e., not in IDLE before activation)
@@ -2742,7 +2761,7 @@ class HousePlayer:
         except (pygame.error, OSError) as exc:
             print(f"Помилка завантаження characters/atom.png для хати: {exc}")
 
-    def update(self, keys, col_mask, frame_scale=1.0):
+    def update(self, keys, col_mask, frame_scale=1.0, actors=()):
         move = pygame.Vector2(0, 0)
         if keys[pygame.K_w] or keys[pygame.K_UP]:
             move.y = -1
@@ -2758,7 +2777,9 @@ class HousePlayer:
         move = move.normalize() * self.speed * frame_scale
         new_pos = self.pos + move
         x, y = int(new_pos.x), int(new_pos.y)
-        if 0 <= x < col_mask.get_width() and 0 <= y < col_mask.get_height():
+        if actors:
+            self.pos = _actor_slide(self.pos, new_pos, col_mask, (), actors=actors, separation=42.0)
+        elif 0 <= x < col_mask.get_width() and 0 <= y < col_mask.get_height():
             if col_mask.get_at((x, y))[:3] != (0, 0, 0):
                 self.pos = new_pos
 
@@ -5120,6 +5141,7 @@ class Player:
         cursor_world=None,
         armed=False,
         can_sprint=True,
+        actors=(),
     ):
         move = pygame.Vector2(
             int(bool(keys[pygame.K_d] or keys[pygame.K_RIGHT])) -
@@ -5140,7 +5162,8 @@ class Player:
             vehicles.append(car_obj)
         previous = self.pos.copy()
         if col_mask is not None:
-            self.pos = _actor_slide(self.pos, self.pos + self.motion_velocity * dt, col_mask, vehicles)
+            self.pos = _actor_slide(self.pos, self.pos + self.motion_velocity * dt, col_mask, vehicles,
+                                     actors=actors, separation=18.0)
         self.is_moving = self.pos.distance_squared_to(previous) > 1e-8
 
     def draw(self, screen, offset_x, offset_y):
@@ -8222,29 +8245,24 @@ def _interior_scaled_surface(visual, zoom):
     return surface
 
 
-def draw_interior_scene(screen, visual, actor, zoom=INTERIOR_CAMERA_ZOOM):
+def draw_interior_scene(screen, visual, actor, zoom=INTERIOR_CAMERA_ZOOM, other_actor=None):
     """Draw an interior map zoomed in and centered on the actor."""
     screen.fill((10, 10, 10))
     cam_x, cam_y, _scaled = interior_camera(
         actor.pos, visual.get_size(), screen.get_size(), zoom
     )
     screen.blit(_interior_scaled_surface(visual, zoom), (-cam_x, -cam_y))
-    actor.draw(
-        screen,
-        actor.pos.x * (zoom - 1) - cam_x,
-        actor.pos.y * (zoom - 1) - cam_y,
-        zoom,
+    actors = [actor] if other_actor is None or other_actor.in_car else sorted(
+        (other_actor, actor), key=lambda item: item.pos.y
     )
+    for item in actors:
+        item.draw(screen, item.pos.x * (zoom - 1) - cam_x,
+                  item.pos.y * (zoom - 1) - cam_y, zoom)
 
 
 def draw_house_scene(screen, house_visual, house_info, atom_h, small_font, t, companion=None):
     """Draw the house interior focused closely on Atom."""
-    draw_interior_scene(screen, house_visual, atom_h)
-    if companion is not None:
-        zoom = INTERIOR_CAMERA_ZOOM
-        cam_x, cam_y, _ = interior_camera(atom_h.pos, house_visual.get_size(), screen.get_size(), zoom)
-        companion.draw(screen, companion.pos.x * (zoom - 1) - cam_x,
-                       companion.pos.y * (zoom - 1) - cam_y, zoom=zoom)
+    draw_interior_scene(screen, house_visual, atom_h, other_actor=companion)
 
 
 def _safe_car_exit_position(atom, car, col_mask=None, other_cars=()):
@@ -11762,6 +11780,10 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                         and not phone_active
                     ),
                     can_sprint=survival.can_sprint and not phone_active,
+                    actors=(night_delivery.companion.pos,) if (
+                        night_delivery.companion_active and not night_delivery.companion.in_car
+                        and night_delivery.companion._scene == "CITY"
+                    ) else (),
                 )
                 car.update(
                     movement_keys,
@@ -11917,7 +11939,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                 off_y += random.uniform(-shake, shake)
         elif game_state == "HOUSE" and not scene_transition.active:
             if not fridge_menu_open:
-                atom_h.update(keys, house_collision, frame_scale)
+                house_actors = (night_delivery.companion.pos,) if night_delivery.companion_active else ()
+                atom_h.update(keys, house_collision, frame_scale, actors=house_actors)
                 if night_delivery.companion_active:
                     companion = night_delivery.companion
                     companion.change_scene("HOUSE", atom_h.pos, house_collision)

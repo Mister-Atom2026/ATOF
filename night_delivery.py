@@ -218,11 +218,17 @@ class NightDeliveryMission:
         portrait = self._portraits.get(key)
         if portrait is None:
             portrait = pygame.image.load(portrait_path(character, emotion)).convert_alpha()
-            # Trim transparent padding so every face fills the same frame.
-            bounds = portrait.get_bounding_rect(min_alpha=1)
-            if bounds.width > 0 and bounds.height > 0 and bounds.size != portrait.get_size():
+            # Fit each face into the same frame without changing its aspect ratio.
+            bounds = portrait.get_bounding_rect(min_alpha=32)
+            if bounds.width and bounds.height:
                 portrait = portrait.subsurface(bounds).copy()
-            portrait = pygame.transform.smoothscale(portrait, (128, 128))
+            scale = min(112 / portrait.get_width(), 112 / portrait.get_height())
+            size = (max(1, round(portrait.get_width() * scale)),
+                    max(1, round(portrait.get_height() * scale)))
+            fitted = pygame.transform.smoothscale(portrait.premul_alpha(), size)
+            portrait = pygame.Surface((128, 128), pygame.SRCALPHA)
+            portrait.blit(fitted, ((128 - size[0]) // 2, 120 - size[1]),
+                          special_flags=pygame.BLEND_PREMULTIPLIED)
             self._portraits[key] = portrait
         return portrait
 
@@ -766,8 +772,9 @@ class NightDeliveryMission:
         pygame.draw.rect(surface, (120, 145, 175, 150), surface.get_rect(), 1, border_radius=10)
         pygame.draw.rect(surface, (212, 91, 18), (0, 0, 4, panel.height), border_radius=10)
         screen.blit(surface, panel.topleft)
-        portrait = pygame.transform.smoothscale(self._portrait(speaker, emotion), (128, 128))
-        screen.blit(portrait, (panel.x + 16, panel.y + 28))
+        portrait = self._portrait(speaker, emotion)
+        screen.blit(portrait, (panel.x + 16, panel.y + 28),
+                    special_flags=pygame.BLEND_PREMULTIPLIED)
         text_x = panel.x + 160
         # Speaker banner: localized character name only — the emotion tag is
         # used solely to pick the portrait and is never shown in the UI.
