@@ -11037,6 +11037,13 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
             night_delivery_state=night_delivery.state(),
         )
         data["last_mission"] = last_completed_mission
+        if night_delivery.stage != night_delivery.STAGE_NOT_STARTED and not night_delivery.done:
+            data["mission_title"] = "Нічна доставка"
+        elif active_quest_manager is not None:
+            active = sorted(key for key, progress in active_quest_manager.progress.items()
+                            if progress.state == "active")
+            if active:
+                data["mission_title"] = active_quest_manager.definitions[active[0]].title
         return data
 
     def _advance_game_time(minutes):

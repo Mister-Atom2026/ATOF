@@ -106,3 +106,47 @@ def test_autosave_cannot_be_overwritten_in_menu(storage, monkeypatch):
     ])
     assert engine.save_slot_menu(screen, font, font) == "BACK"
     assert save_system.load_slot(save_system.AUTOSAVE)["money"] == 100
+
+
+def test_overwrite_requires_confirmation(storage, monkeypatch):
+    pygame.font.init()
+    screen = pygame.Surface((800, 600))
+    font = pygame.font.Font(None, 22)
+    save_system.save_manual(1, state(100))
+    keys = iter([pygame.K_RETURN, pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_RETURN])
+    monkeypatch.setattr(pygame.event, "get", lambda: [
+        pygame.event.Event(pygame.KEYDOWN, key=next(keys))
+    ])
+    monkeypatch.setattr(pygame.display, "flip", lambda: None)
+    slot = engine.save_slot_menu(screen, font, font)
+    assert slot == 1
+    assert save_system.load_slot(1)["money"] == 100
+    save_system.save_manual(slot, state(300))
+    assert save_system.load_slot(1)["money"] == 300
+
+
+def test_load_menu_selects_any_slot(storage, monkeypatch):
+    pygame.font.init()
+    screen = pygame.Surface((800, 600))
+    font = pygame.font.Font(None, 22)
+    save_system.save_autosave(state(200))
+    save_system.save_manual(3, state(300))
+    monkeypatch.setattr(pygame.event, "get", lambda: [
+        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN),
+        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN),
+        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN),
+        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+    ])
+    assert engine.save_slot_menu(screen, font, font, load_mode=True) == 3
+
+
+def test_continue_opens_slot_picker(storage, monkeypatch):
+    import main
+
+    save_system.save_manual(2, state(250))
+    monkeypatch.setattr(main.engine, "save_slot_menu", lambda *args, **kwargs: 2)
+    launched = []
+    monkeypatch.setattr(main, "launch_open_world", lambda **kwargs: launched.append(kwargs) or True)
+    assert main.start_open_world() is True
+    assert launched[0]["continue_game"] is True
+    assert launched[0]["save_data"]["money"] == 250

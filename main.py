@@ -106,7 +106,7 @@ def load_and_play_menu_music():
 
 translations = {
     "English": {
-        "play": "Play",
+        "play": "Play / Continue",
         "settings": "Settings",
         "tutorial": "Tutorial",
         "additional_content": "Additional Content",
@@ -144,7 +144,7 @@ translations = {
         "no": "NO",
     },
     "Українська": {
-        "play": "Грати",
+        "play": "Грати / Продовжити",
         "settings": "Налаштування",
         "tutorial": "Навчання",
         "additional_content": "Додатковий контент",
@@ -182,7 +182,7 @@ translations = {
         "no": "НІ",
     },
     "Русский": {
-        "play": "Играть",
+        "play": "Играть / Продолжить",
         "settings": "Настройки",
         "tutorial": "Обучение",
         "additional_content": "Дополнительный контент",
@@ -220,7 +220,7 @@ translations = {
         "no": "НЕТ",
     },
     "Español": {
-        "play": "Jugar",
+        "play": "Jugar / Continuar",
         "settings": "Ajustes",
         "tutorial": "Tutorial",
         "additional_content": "Contenido adicional",
@@ -258,7 +258,7 @@ translations = {
         "no": "NO",
     },
     "Deutsch": {
-        "play": "Spielen",
+        "play": "Spielen / Fortsetzen",
         "settings": "Einstellungen",
         "tutorial": "Tutorial",
         "additional_content": "Zusatzinhalte",
@@ -296,7 +296,7 @@ translations = {
         "no": "NEIN",
     },
     "Français": {
-        "play": "Jouer",
+        "play": "Jouer / Continuer",
         "settings": "Paramètres",
         "tutorial": "Tutoriel",
         "additional_content": "Contenu supplémentaire",
@@ -607,26 +607,32 @@ def launch_open_world(continue_game, save_data=None):
 
 def start_open_world():
     import save_system
+    if any(not slot["empty"] for slot in save_system.list_slots()):
+        return choose_saved_game()
     game_save = engine.load_game_save()
     if game_save is None:
         game_save = save_system.load_latest()
     return launch_open_world(continue_game=game_save is not None)
 
 
+def choose_saved_game():
+    import save_system
+    slot = engine.save_slot_menu(screen, settings_font, settings_font, APP_SETTINGS,
+                                 translations, LANGUAGES, load_mode=True)
+    if slot == "EXIT":
+        return False
+    if slot == "BACK":
+        return "BACK"
+    data = save_system.load_slot(slot)
+    if data is None:
+        return "BACK"
+    return launch_open_world(continue_game=True, save_data=data)
+
+
 def activate_menu_option(index):
     global screen, WIDTH, HEIGHT
     if index == 5:
-        import save_system
-        slot = engine.save_slot_menu(screen, settings_font, settings_font, APP_SETTINGS,
-                                     translations, LANGUAGES, load_mode=True)
-        if slot == "EXIT":
-            return False
-        if slot == "BACK":
-            return "BACK"
-        data = save_system.load_slot(slot)
-        if data is None:
-            return "BACK"
-        return launch_open_world(continue_game=True, save_data=data)
+        return choose_saved_game()
     if index == 0:
         return start_open_world()
 
