@@ -30,7 +30,7 @@ class ConstantsTests(unittest.TestCase):
         c = self.constants
         self.assertEqual(c.HOUSE_SLEEP_SPOT, (147, 156))
         self.assertEqual(c.HOUSE_SLEEP_RADIUS, 24)
-        self.assertEqual(c.HOUSE_ENTRY_SPOT, (300, 70))
+        self.assertEqual(c.HOUSE_ENTRY_SPOT, (300, 48))
         self.assertEqual(c.GARAGE_POS, (7991, 2338))
         self.assertEqual(c.GARAGE_RADIUS, 100)
 

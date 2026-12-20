@@ -1696,8 +1696,8 @@ HOUSE_ENTRY_SPOT = _constants.HOUSE_ENTRY_SPOT
 HOUSE_UZI_TABLE_SCALE = 2.5
 HOUSE_UZI_TABLE_OFFSET = (-20, -20)
 GUNSHOP_POS = pygame.Vector2(_constants.GUNSHOP_POS)
-HOUSE_POS = (7738, 2325)
-CITY_START_POSITION = (7738, 2330)
+HOUSE_POS = _constants.HOUSE_CITY_ENTRY_POS
+CITY_START_POSITION = _constants.HOUSE_CITY_EXIT_POS
 GUNSHOP_RADIUS = _constants.GUNSHOP_RADIUS
 GUNSHOP_EXIT_SPOT = pygame.Vector2(352, 0)
 GUNSHOP_EXIT_RADIUS = 40
@@ -6252,7 +6252,7 @@ def draw_gta_minimap(
     target,
     world_w,
     world_h,
-    house_pos=(7738, 2325),
+    house_pos=_constants.HOUSE_CITY_ENTRY_POS,
     gps: GPS | None = None,
     labels: Mapping[str, str] | None = None,
     *,
@@ -7468,7 +7468,7 @@ def full_screen_map(
     target,
     world_w,
     world_h,
-    house_pos=(7738, 2325),
+    house_pos=_constants.HOUSE_CITY_ENTRY_POS,
     controls=None,
     gps: GPS | None = None,
     labels: Mapping[str, str] | None = None,
@@ -7571,13 +7571,14 @@ def full_screen_map(
             return int(mx), int(my)
 
         # House icon.
-        hx, hy = world_to_map(house_pos[0], house_pos[1])
-        if house_icon is not None:
-            i_size = int(24 * map_zoom)
-            s_haus = pygame.transform.scale(house_icon, (i_size, i_size))
-            screen.blit(s_haus, (hx - i_size // 2, hy - i_size // 2))
-        else:
-            pygame.draw.circle(screen, (0, 0, 255), (hx, hy), int(10 * map_zoom))
+        if house_pos is not None:
+            hx, hy = world_to_map(house_pos[0], house_pos[1])
+            if house_icon is not None:
+                i_size = int(24 * map_zoom)
+                s_haus = pygame.transform.scale(house_icon, (i_size, i_size))
+                screen.blit(s_haus, (hx - i_size // 2, hy - i_size // 2))
+            else:
+                pygame.draw.circle(screen, (0, 0, 255), (hx, hy), int(10 * map_zoom))
 
         # POI markers — silhouettes are shared with the radar overlay + legend.
         if gunshop_pos is not None:
@@ -8329,8 +8330,12 @@ def _safe_house_spawn(house_collision, preferred=HOUSE_ENTRY_SPOT):
     return _find_safe_spawn(house_collision, preferred, house=True)
 
 
-def _safe_city_spawn(col_mask, preferred=(7738, 2330)):
+def _safe_city_spawn(col_mask, preferred=CITY_START_POSITION):
     return _find_safe_spawn(col_mask, preferred)
+
+
+def _near_house_entry(position):
+    return pygame.Vector2(position).distance_squared_to(HOUSE_POS) < _constants.HOUSE_ENTRY_RADIUS ** 2
 
 
 def check_house_exit(atom_h, house_info):
@@ -9305,7 +9310,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
     car.angle = 270
     if game_save:
         player_data = game_save.get("player", {})
-        atom.pos.update(player_data.get("x", 7738), player_data.get("y", 2330))
+        atom.pos.update(player_data.get("x", CITY_START_POSITION[0]), player_data.get("y", CITY_START_POSITION[1]))
         atom.angle = player_data.get("angle", 0)
         atom.health = game_save.get("hero_health", atom.max_health)
         car_data = game_save.get("car", {})
@@ -11372,7 +11377,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                             garage_menu()
                             keyboard._pressed_scancodes.clear()
                             pygame.event.clear([pygame.KEYDOWN, pygame.KEYUP])
-                        elif atom.pos.distance_to(pygame.Vector2(7738, 2330)) < 80:
+                        elif _near_house_entry(atom.pos):
                             scene_transition.begin("HOUSE", time.perf_counter())
                             entered_house_this_event = True
                         elif atom.pos.distance_to(GUNSHOP_POS) < GUNSHOP_RADIUS:
@@ -11521,14 +11526,14 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             else:
                 if scene_manager.previous == "HOUSE":
                     safe_city_spawn = _safe_city_spawn(
-                        col_mask, CITY_START_POSITION
+                        col_mask, _constants.HOUSE_CITY_EXIT_POS
                     )
                     if safe_city_spawn is not None:
                         atom.pos.update(safe_city_spawn)
                 elif scene_manager.previous == "GUNSHOP":
                     atom.pos.update(GUNSHOP_POS.x, GUNSHOP_POS.y + 80)
                 else:
-                    atom.pos.update(7731, 2326)
+                    atom.pos.update(_constants.HOUSE_CITY_EXIT_POS)
                 in_car = False
                 target = atom
                 off_x, off_y = camera.follow(target.pos)
@@ -12024,7 +12029,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                                 interactions.append(("R", "repair_car"))
                         elif atom.pos.distance_to(car.pos) < 100 and not car.is_broken:
                             interactions.append(("F", "enter_car"))
-                        elif atom.pos.distance_to(pygame.Vector2(7738, 2330)) < 80:
+                        elif _near_house_entry(atom.pos):
                             interactions.append(("E", "enter_house"))
                         elif atom.pos.distance_to(GUNSHOP_POS) < GUNSHOP_RADIUS:
                             interactions.append(("E", "enter_gunshop"))
@@ -12105,13 +12110,13 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     gps.set_destination((companion.pos.x, companion.pos.y))
                 
                 # Two-stage GPS for UZI pickup in house:
-                # - While player OUTSIDE (CITY, STAGE_PICKUP_UZI): GPS -> HOUSE_ENTRY_SPOT
+                # - While outside, guide to the city entrance.
                 # - Once player INSIDE house (HOUSE, STAGE_PICKUP_UZI): GPS -> HOUSE_UZI_POS
                 elif (night_delivery is not None and gps is not None and
                       night_delivery.stage == night_delivery.STAGE_PICKUP_UZI):
                     if game_state == "CITY":
                         # Player outside - guide to house entry
-                        gps.set_destination(tuple(_constants.HOUSE_ENTRY_SPOT))
+                        gps.set_destination(tuple(_constants.HOUSE_CITY_ENTRY_POS))
                     elif game_state == "HOUSE":
                         # Player inside - guide to UZI on table
                         gps.set_destination(tuple(_constants.HOUSE_UZI_POS))

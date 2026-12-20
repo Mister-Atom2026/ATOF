@@ -673,7 +673,7 @@ class NightDeliveryMission:
                     id="mission.night_delivery.house_uzi",
                     position=tuple(
                         constants.HOUSE_UZI_POS
-                        if inside_house else constants.HOUSE_ENTRY_SPOT
+                        if inside_house else constants.HOUSE_CITY_ENTRY_POS
                     ),
                     label_default=self._tr("marker_uzi" if inside_house else "marker_objective"),
                     kind="objective",

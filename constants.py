@@ -27,7 +27,12 @@ C_DIRT = (185, 122, 87) # Brown represents the dirt road.
 # House sleep spot position.
 HOUSE_SLEEP_SPOT = (147, 156)
 HOUSE_SLEEP_RADIUS = 24
-HOUSE_ENTRY_SPOT = (300, 70)
+# City coordinates on the front porch and just outside it.
+HOUSE_CITY_ENTRY_POS = (7722, 2314)
+HOUSE_CITY_EXIT_POS = (7722, 2296)
+HOUSE_ENTRY_RADIUS = 48
+# Interior coordinates, just inside the green exit area in ch_home/him.png.
+HOUSE_ENTRY_SPOT = (300, 48)
 HOUSE_UZI_POS = (600, 103)
 HOUSE_UZI_RADIUS = 28
 

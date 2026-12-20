@@ -116,7 +116,7 @@ class NightDeliveryTests(unittest.TestCase):
         street = list(mission.markers("CITY"))
         self.assertEqual(len(street), 1)
         self.assertEqual(
-            street[0].position, tuple(constants.HOUSE_ENTRY_SPOT)
+            street[0].position, tuple(constants.HOUSE_CITY_ENTRY_POS)
         )
         house = list(mission.markers("HOUSE"))
         self.assertEqual(len(house), 1)
