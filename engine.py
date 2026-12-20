@@ -814,6 +814,58 @@ class WorldNavigator:
         return result
 
 
+def _actor_velocity_step(velocity, direction, speed, dt):
+    """Shared acceleration and braking for on-foot actors, in pixels per second."""
+    desired = pygame.Vector2(direction)
+    if desired.length_squared():
+        desired = desired.normalize() * speed
+    change = desired - velocity
+    limit = (600.0 if desired.length_squared() else 480.0) * max(0.0, dt)
+    if change.length_squared() > limit * limit:
+        change.scale_to_length(limit) if limit else change.update(0, 0)
+    return pygame.Vector2(velocity) + change
+
+
+def _actor_turn(angle, target, dt, rate=720.0):
+    """Turn along the shortest arc at the same rate for all on-foot actors."""
+    difference = (target - angle + 180.0) % 360.0 - 180.0
+    limit = rate * max(0.0, dt)
+    return (angle + max(-limit, min(limit, difference))) % 360.0
+
+
+def _actor_can_stand(pos, col_mask, vehicles):
+    if col_mask is not None:
+        x, y = int(pos.x), int(pos.y)
+        if not col_mask.get_rect().collidepoint(x, y) or _is_solid_pixel(col_mask.get_at((x, y))):
+            return False
+    for vehicle in vehicles or ():
+        if not getattr(vehicle, "is_alive", True):
+            continue
+        relative = pos - vehicle.pos
+        angle = math.radians(getattr(vehicle, "angle", 0))
+        x = relative.x * math.cos(angle) + relative.y * math.sin(angle)
+        y = -relative.x * math.sin(angle) + relative.y * math.cos(angle)
+        if abs(x) < 46 and abs(y) < 22:
+            return False
+    return True
+
+
+def _actor_slide(start, destination, col_mask, vehicles):
+    """Move in short steps, sliding along a blocked axis."""
+    current = pygame.Vector2(start)
+    delta = pygame.Vector2(destination) - current
+    steps = max(1, math.ceil(delta.length() / 4.0))
+    step = delta / steps
+    for _ in range(steps):
+        if _actor_can_stand(current + step, col_mask, vehicles):
+            current += step
+            continue
+        for axis in (pygame.Vector2(step.x, 0), pygame.Vector2(0, step.y)):
+            if axis.length_squared() and _actor_can_stand(current + axis, col_mask, vehicles):
+                current += axis
+    return current
+
+
 class CompanionAI:
     """Reusable follow-the-player companion brain with hysteresis state machine + breadcrumbs.
 
@@ -869,7 +921,7 @@ class CompanionAI:
         self,
         position=None,
         *,
-        speed: float = 170.0,
+        speed: float = 120.0,
         follow_distance: float = 65.0,
         side_offset: float = 22.0,
         personal_space: float = 52.0,
@@ -925,21 +977,7 @@ class CompanionAI:
             pass
 
     def _can_stand_at(self, pos, col_mask, vehicles) -> bool:
-        """Check if position is free from walls and vehicles."""
-        if col_mask is not None:
-            mask_x, mask_y = int(pos.x), int(pos.y)
-            if (
-                not col_mask.get_rect().collidepoint(mask_x, mask_y)
-                or self._is_wall_pixel(col_mask, mask_x, mask_y)
-            ):
-                return False
-        
-        for vehicle in vehicles or ():
-            if not getattr(vehicle, "is_alive", True):
-                continue
-            if self._check_vehicle_collision(pos, vehicle):
-                return False
-        return True
+        return _actor_can_stand(pos, col_mask, vehicles)
 
     def _is_wall_pixel(self, col_mask, x, y) -> bool:
         try:
@@ -960,42 +998,12 @@ class CompanionAI:
             return False
 
     def _slide_move(self, desired_pos, col_mask, vehicles) -> pygame.Vector2:
-        """Wall sliding with substeps so thin walls can't be skipped at high dt.
-        Separate X/Y movement for robust sliding."""
-        start = pygame.Vector2(self.pos)
-        total = pygame.Vector2(desired_pos) - start
-        distance = total.length()
-        if distance <= 1e-9:
-            return start
-        steps = max(1, math.ceil(distance / 8.0))
-        step = total / steps
-        step_x = pygame.Vector2(step.x, 0)
-        step_y = pygame.Vector2(0, step.y)
-        current = start
-        for _ in range(steps):
-            if self._can_stand_at(current + step, col_mask, vehicles):
-                current = current + step
-                continue
-            # Separate axis sliding - try X then Y
-            if step_x.length_squared() and self._can_stand_at(current + step_x, col_mask, vehicles):
-                current = current + step_x
-                continue
-            if step_y.length_squared() and self._can_stand_at(current + step_y, col_mask, vehicles):
-                current = current + step_y
-                continue
-            break
-        return current
+        return _actor_slide(self.pos, desired_pos, col_mask, vehicles)
 
     def _smooth_rotate(self, target_angle: float, dt: float, turn_rate: float | None = None) -> None:
         """Smoothly rotate toward target angle using shortest arc."""
         rate = turn_rate if turn_rate is not None else self.turn_rate
-        diff = (target_angle - self.angle + 180) % 360 - 180
-        max_turn = rate * dt
-        if abs(diff) <= max_turn:
-            self.angle = target_angle
-        else:
-            self.angle += math.copysign(max_turn, diff)
-        self.angle %= 360
+        self.angle = _actor_turn(self.angle, target_angle, dt, rate)
 
     def _smooth_rotate_aim(self, target_angle: float, dt: float) -> None:
         """Smoothly rotate aim angle toward target (for combat)."""
@@ -1219,7 +1227,7 @@ class CompanionAI:
                 target_angle = math.degrees(math.atan2(to_player.y, to_player.x))
                 self._smooth_rotate(target_angle, dt)
                 self.move_angle = target_angle
-                self.render_angle = target_angle - 90.0
+                self.render_angle = self.angle - 90.0
             return
         
         elif self._state == self.STATE_WAIT_FAR:
@@ -1229,7 +1237,7 @@ class CompanionAI:
                 target_angle = math.degrees(math.atan2(to_player.y, to_player.x))
                 self._smooth_rotate(target_angle, dt)
                 self.move_angle = target_angle
-                self.render_angle = target_angle - 90.0
+                self.render_angle = self.angle - 90.0
             # Combat assist even while waiting
             if combat_target:
                 self._handle_combat_assist(combat_target, dt)
@@ -1252,18 +1260,18 @@ class CompanionAI:
                     return
                 
                 # Sprint to passenger door
-                move_speed = self.speed * self.SPRINT_MULTIPLIER * 1.5
+                move_speed = self.speed * self.SPRINT_MULTIPLIER
                 to_target = target_pos - self.pos
                 if to_target.length() > 2.0:
                     move_dir = to_target.normalize()
                     target_move_angle = math.degrees(math.atan2(move_dir.y, move_dir.x))
                     self._smooth_rotate(target_move_angle, dt)
                     self.move_angle = target_move_angle
-                    self.render_angle = target_move_angle - 90.0
+                    self.render_angle = self.angle - 90.0
                     
-                    desired_pos = self.pos + move_dir * move_speed * dt
-                    desired_pos = self._slide_move(desired_pos, col_mask, vehicles)
-                    self.pos.update(desired_pos)
+                    self.velocity = _actor_velocity_step(self.velocity, move_dir, move_speed, dt)
+                    desired_pos = self.pos + self.velocity * dt
+                    self.pos.update(self._slide_move(desired_pos, col_mask, vehicles))
             return
         
         elif self._state == self.STATE_IN_CAR:
@@ -1276,57 +1284,27 @@ class CompanionAI:
             return
         
         elif self._state == self.STATE_FOLLOW:
-            # BREADCRUMBS TRAIL FOLLOWING (like Zhiguli - LOS checks)
-            # Find the nearest trail point that has clear LOS from Midi
-            trail_target = None
-            for i in range(len(self._player_trail) - 1, -1, -1):
-                pt = self._player_trail[i]
-                # Check LOS from Midi to trail point (like Zhiguli seeing each other)
-                if self._has_line_of_sight(self.pos, pt, col_mask):
-                    # Check if we can stand there and no vehicle collision
-                    if self._can_stand_at(pt, col_mask, vehicles):
-                        trail_target = pt
-                        break
-            
-            if trail_target is not None:
-                # Move towards trail target at player's speed
-                to_target = trail_target - self.pos
-                dist_to_target = to_target.length()
-                
-                # Don't get closer than 20px to player
-                if dist_to_player < 20.0:
-                    # Too close - back off
-                    if dist_to_player > 1.0:
-                        away_dir = (self.pos - player_pos).normalize()
-                        desired_pos = self.pos + away_dir * self.speed * dt
-                        self.pos.update(self._slide_move(desired_pos, col_mask, vehicles))
-                    return
-                
-                if dist_to_target > 2.0:
-                    move_dir = to_target.normalize()
-                    target_move_angle = math.degrees(math.atan2(move_dir.y, move_dir.x))
-                    self._smooth_rotate(target_move_angle, dt)
-                    self.move_angle = target_move_angle
-                    self.render_angle = target_move_angle - 90.0
-                    
-                    # Move at player's current speed (or our base speed, whichever is higher)
-                    move_speed = max(self.speed, getattr(atom, "speed", self.speed))
-                    desired_pos = self.pos + move_dir * move_speed * dt
-                    desired_pos = self._slide_move(desired_pos, col_mask, vehicles)
-                    self.pos.update(desired_pos)
-                else:
-                    # Reached this trail point - continue to next one on next frame
-                    pass
-            else:
-                # No trail points with LOS - fallback: stay at current position, face player
-                if dist_to_player > 1.0:
-                    to_player = (player_pos - self.pos).normalize()
-                    target_angle = math.degrees(math.atan2(to_player.y, to_player.x))
-                    self._smooth_rotate(target_angle, dt)
-                    self.move_angle = target_angle
-                    self.render_angle = target_angle - 90.0
-            
-            # Combat assist while following
+            target = self._find_trail_target(player_pos, col_mask, vehicles)
+            if target is None or dt <= 0:
+                self.velocity.update(0, 0)
+                return
+            delta = target - self.pos
+            distance = delta.length()
+            if distance < 1e-6:
+                self.velocity.update(0, 0)
+                return
+            speed = min(self.speed, math.sqrt(2 * 480.0 * distance))
+            self.velocity = _actor_velocity_step(self.velocity, delta, speed, dt)
+            step = self.velocity * dt
+            max_step = min(8.0, distance)
+            if step.length() > max_step:
+                step.scale_to_length(max_step)
+            self.pos.update(self._slide_move(self.pos + step, col_mask, vehicles))
+            if step.length_squared() > 1e-8:
+                target_angle = math.degrees(math.atan2(step.y, step.x))
+                self._smooth_rotate(target_angle, dt)
+                self.move_angle = self.angle
+                self.render_angle = self.angle - 90.0
             if combat_target:
                 self._handle_combat_assist(combat_target, dt)
             
@@ -4900,6 +4878,7 @@ class Player:
     def __init__(self, x, y):
         self.pos = pygame.Vector2(x, y)
         self.speed = 2
+        self.motion_velocity = pygame.Vector2()
         self.angle = 180  # 180 degrees points north (up) by default.
         self.is_moving = False
         self.health = 100.0
@@ -4929,93 +4908,28 @@ class Player:
         armed=False,
         can_sprint=True,
     ):
-        move = pygame.Vector2(0, 0)
+        move = pygame.Vector2(
+            int(bool(keys[pygame.K_d] or keys[pygame.K_RIGHT])) -
+            int(bool(keys[pygame.K_a] or keys[pygame.K_LEFT])),
+            int(bool(keys[pygame.K_s] or keys[pygame.K_DOWN])) -
+            int(bool(keys[pygame.K_w] or keys[pygame.K_UP])),
+        )
+        dt = max(0.0, frame_scale) / 60.0
+        sprinting = can_sprint and keys[pygame.K_LSHIFT]
+        speed = self.speed * 60.0 * (1.65 if sprinting else 1.0)
+        self.motion_velocity = _actor_velocity_step(self.motion_velocity, move, speed, dt)
+        facing = pygame.Vector2(cursor_world) - self.pos if armed and cursor_world is not None else move
+        if facing.length_squared():
+            target = math.degrees(math.atan2(facing.y, facing.x)) - 90.0
+            self.angle = _actor_turn(self.angle, target, dt)
+        vehicles = [*(npc_cars or ())]
+        if car_obj is not None:
+            vehicles.append(car_obj)
+        previous = self.pos.copy()
+        if col_mask is not None:
+            self.pos = _actor_slide(self.pos, self.pos + self.motion_velocity * dt, col_mask, vehicles)
+        self.is_moving = self.pos.distance_squared_to(previous) > 1e-8
 
-        if keys[pygame.K_w] or keys[pygame.K_UP]:
-            move.y = -1
-        elif keys[pygame.K_s] or keys[pygame.K_DOWN]:
-            move.y = 1
-
-        if keys[pygame.K_a] or keys[pygame.K_LEFT]:
-            move.x = -1
-        elif keys[pygame.K_d] or keys[pygame.K_RIGHT]:
-            move.x = 1
-
-        aim_direction = None
-        if armed and cursor_world is not None:
-            aim_direction = pygame.Vector2(cursor_world) - self.pos
-            if aim_direction.length_squared():
-                self.angle = -math.degrees(math.atan2(aim_direction.x, aim_direction.y))
-
-        if move.length() > 0:
-            self.is_moving = True
-
-            # Set the character facing direction.
-            if aim_direction is None and move.y == 1:
-                if move.x > 0:
-                    self.angle = -45
-                elif move.x < 0:
-                    self.angle = 45
-                else:
-                    self.angle = 0
-            elif aim_direction is None and move.y == -1:
-                if move.x > 0:
-                    self.angle = -135
-                elif move.x < 0:
-                    self.angle = 135
-                else:
-                    self.angle = 180
-            elif aim_direction is None and move.x > 0:
-                self.angle = -90
-            elif aim_direction is None and move.x < 0:
-                self.angle = 90
-
-            sprinting = can_sprint and keys[pygame.K_LSHIFT]
-            movement_speed = self.speed * (1.65 if sprinting else 1.0)
-            move = move.normalize() * movement_speed * frame_scale
-            new_pos = self.pos + move
-
-            can_move = True
-
-            # 1. Check the collision mask (walls).
-            mask_x, mask_y = int(new_pos.x), int(new_pos.y)
-            if (
-                col_mask is None
-                or not col_mask.get_rect().collidepoint(mask_x, mask_y)
-            ):
-                can_move = False
-            else:
-                pixel = col_mask.get_at((mask_x, mask_y))
-                if _is_solid_pixel(pixel):
-                    can_move = False
-
-            # 2. Check for traffic collisions.
-            if can_move and npc_cars:
-                    for npc in npc_cars:
-                        if not getattr(npc, "is_alive", True):
-                            continue
-                        dist = new_pos.distance_to(npc.pos)
-                        if dist < 45:  # Traffic collision radius; stop Atom when he gets closer.
-                            can_move = False
-                            break
-            if car_obj and can_move:
-                # Get the vector from the car center to Atom’s next position.
-                rel_pos = new_pos - car_obj.pos
-
-                # Rotate the vector by the car angle to convert it to local coordinates.
-                # Use .rotate(car_obj.angle) to check the point in the car’s local coordinates.
-                rotated_rel = rel_pos.rotate(car_obj.angle)
-
-                # Treat the car as axis-aligned and check its 96x48 bounds.
-                # Half-width is 48 pixels; half-height is 24 pixels.
-                # Leave a small margin so Atom does not get stuck in the corners.
-                if abs(rotated_rel.x) < 46 and abs(rotated_rel.y) < 22:
-                    can_move = False
-
-            if can_move:
-                self.pos = new_pos
-        else:
-            self.is_moving = False
     def draw(self, screen, offset_x, offset_y):
         if self.image:
             # Negate the angle to match the game’s coordinate convention.
@@ -6115,8 +6029,8 @@ def draw_player_status(screen, player, ammo, reserve_ammo, wanted_level, labels,
     wanted_surface = small_font.render(before, True, (255, 190, 90))
     screen.blit(wanted_surface, (20, 279))
     x = 20 + wanted_surface.get_width()
-    for index in range(5):
-        screen.blit(_wanted_skull_icon(index < max(0, min(5, wanted_level)), alert_scanned), (x, 280))
+    for index in range(7):
+        screen.blit(_wanted_skull_icon(index < max(0, min(7, wanted_level)), alert_scanned), (x, 280))
         x += 21
     if after:
         screen.blit(small_font.render(after, True, (255, 190, 90)), (x, 279))

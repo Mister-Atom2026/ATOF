@@ -9,7 +9,7 @@ of the engine.
 from __future__ import annotations
 
 #: Highest achievable wanted level (number of "stars").
-MAX_WANTED_LEVEL = 5
+MAX_WANTED_LEVEL = 7
 #: Price (₭) added for each wanted star when bribing.
 BRIBE_COST_PER_LEVEL = 500
 #: Smallest administrative payment accepted for a bribe.
@@ -50,6 +50,14 @@ class WantedState:
         self.vehicle_switch_decay = False
         self.speeding_cooldown = 0.0
         self._scanner_alert_enabled = False
+
+    @property
+    def alert_level(self):
+        return self.level
+
+    @alert_level.setter
+    def alert_level(self, value):
+        self.level = self._clamp_level(value)
 
     def enable_scanner_alert(self, *, restore_remaining=False) -> None:
         """Use the scanner cooldown for the city alert indicator."""

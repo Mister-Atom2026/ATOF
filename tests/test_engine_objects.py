@@ -17,7 +17,7 @@ import constants
 class WantedAndHonorTests(unittest.TestCase):
     def test_wanted_bounds_and_clear(self):
         w = engine.WantedLevel(10)
-        self.assertEqual(w.level, 5)
+        self.assertEqual(w.level, 7)
         w.clear()
         self.assertEqual(w.level, 0)
 

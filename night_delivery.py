@@ -329,7 +329,7 @@ class NightDeliveryMission:
         # Copper is a companion only after the mission has started. Before the
         # intro dialogue she waits at the garage so her map marker stays put.
         if self.stage != self.STAGE_NOT_STARTED:
-            self._update_copper_ai(dt, atom, car, in_car, col_mask, npc_cars, self.bandits)
+            self._update_copper_ai(dt / 60.0, atom, car, in_car, col_mask, npc_cars, self.bandits)
 
         if self.stage == self.STAGE_DRIVE:
             if player_pos.distance_to(pygame.Vector2(constants.GUNSHOP_POS)) <= 90:

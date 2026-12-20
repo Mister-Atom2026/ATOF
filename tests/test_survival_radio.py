@@ -112,7 +112,9 @@ class SurvivalAndRadioTests(unittest.TestCase):
         )
 
         self.assertEqual(player.pos, pygame.Vector2(100, 100))
-        self.assertEqual(player.angle, -90)
+        for _ in range(15):
+            player.update(keys, collision, cursor_world=(150, 100), armed=True)
+        self.assertAlmostEqual((player.angle + 90) % 360, 0)
 
     def test_left_shift_sprint_uses_hunger_permission(self):
         collision = pygame.Surface((200, 200))
@@ -128,7 +130,8 @@ class SurvivalAndRadioTests(unittest.TestCase):
         with patch("engine.load_image", return_value=pygame.Surface((16, 16))):
             for can_sprint in (True, False):
                 player = engine.Player(50, 50)
-                player.update(keys, collision, can_sprint=can_sprint)
+                for _ in range(30):
+                    player.update(keys, collision, can_sprint=can_sprint)
                 positions.append(player.pos.x)
 
         self.assertGreater(positions[0] - 50, positions[1] - 50)

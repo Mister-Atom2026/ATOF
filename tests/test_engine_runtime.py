@@ -422,7 +422,7 @@ class EngineRuntimeTests(unittest.TestCase):
 
         self.assertEqual(
             [call.args[1] for call in screen.blit.call_args_list],
-            [(20, 252), (20, 279)] + [(20 + font.size("Wanted: ")[0] + 21 * i, 280) for i in range(5)],
+            [(20, 252), (20, 279)] + [(20 + font.size("Wanted: ")[0] + 21 * i, 280) for i in range(7)],
         )
 
     def test_renderer_executes_callbacks_by_layer(self):
@@ -779,7 +779,7 @@ class EngineRuntimeTests(unittest.TestCase):
         self.assertEqual(saved["reserve_ammo_by_weapon"], {})
         self.assertEqual(saved["honor"], -100)
         self.assertEqual(saved["respect"], 100)
-        self.assertEqual(saved["wanted_level"], 5)
+        self.assertEqual(saved["wanted_level"], 7)
 
     def test_statistics_persist_honor_and_respect(self):
         with tempfile.TemporaryDirectory() as directory:

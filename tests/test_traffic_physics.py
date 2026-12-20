@@ -8,6 +8,7 @@ import math
 import os
 import random
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
 os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
@@ -91,6 +92,7 @@ class TrafficPhysicsTests(unittest.TestCase):
         self.assertGreaterEqual(len(civilians), 22)
         self.assertLessEqual(len(civilians), 26)
 
+    @patch.object(engine._constants, "NPC_PEDESTRIAN_LIMIT", new=14)
     def test_city_maintains_a_collision_safe_ambient_pedestrian_population(self):
         traffic.TRAFFIC_NODES.clear()
         traffic.TRAFFIC_NODES.update({

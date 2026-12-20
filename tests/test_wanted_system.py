@@ -138,12 +138,12 @@ class EngineIntegrationTests(unittest.TestCase):
     def test_engine_wanted_level_supports_fines(self):
         wanted = engine.WantedLevel(10, 5, -3)
         self.assertIsInstance(wanted, wanted_system.WantedState)
-        self.assertEqual(wanted.level, 5)
+        self.assertEqual(wanted.level, 7)
         self.assertEqual(wanted.fines, 0)
 
         wanted.raise_level(1, fine=900, reason="theft")
         self.assertEqual(wanted.fines, 900)
-        self.assertEqual(wanted.raise_level(10), 5)
+        self.assertEqual(wanted.raise_level(10), 7)
 
     def test_fine_is_included_in_save_data(self):
         wanted = engine.WantedLevel(2, 123.0, 950)

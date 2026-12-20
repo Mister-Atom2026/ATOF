@@ -274,7 +274,7 @@ def load_game_save():
         "weapon_pickups": [item for item in weapon_pickups if item == "uzi"],
         "honor": _finite_number(values.get("honor"), minimum=_HONOR_MIN, maximum=_HONOR_MAX),
         "respect": _finite_number(values.get("respect"), minimum=_HONOR_MIN, maximum=_HONOR_MAX),
-        "wanted_level": _bounded_int(values.get("wanted_level"), 0, 0, 5),
+        "wanted_level": _bounded_int(values.get("wanted_level"), 0, 0, 7),
         "wanted_escape_timer": _finite_number(values.get("wanted_escape_timer"), maximum=100_000.0),
         "wanted_scanner_alert": values.get("wanted_scanner_alert") is True,
         "wanted_fines": _bounded_int(values.get("wanted_fines"), 0, 0, 50_000),
