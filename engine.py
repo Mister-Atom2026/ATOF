@@ -11534,7 +11534,9 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     # GPS destination = exact gun shop coordinates (GUNSHOP_POS)
                     gps.set_destination(tuple(_constants.GUNSHOP_POS))
                 elif night_delivery.stage == night_delivery.STAGE_CHASE:
-                    wanted.raise_level(3, reason="assault")
+                    wanted.level = 0
+                    wanted.escape_timer = 0.0
+                    wanted.raise_level(2, reason="assault")
                     gps.set_destination(tuple(night_delivery.garage_pos))
                 elif night_delivery.stage == night_delivery.STAGE_DONE:
                     gps.clear_destination()

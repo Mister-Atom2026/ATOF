@@ -212,6 +212,33 @@ class NightDeliveryTests(unittest.TestCase):
         self.assertEqual(tuple(companion.pos), (110, 210))
         self.assertFalse(mission.copper_in_car)
 
+    def test_ambush_starts_at_entrance_without_dialogue(self):
+        mission = _make_mission(stage=night_delivery.NightDeliveryMission.STAGE_DRIVE)
+        mission._update_copper_ai = lambda *args: None
+        entrance = pygame.Vector2(constants.GUNSHOP_POS)
+        atom = SimpleNamespace(pos=entrance + pygame.Vector2(91, 0))
+        car = SimpleNamespace(pos=pygame.Vector2(0, 0))
+        args = dict(atom=atom, car=car, in_car=False, wanted=None,
+                    projectiles=[], weapons=None)
+        mission.update(0.1, **args)
+        self.assertEqual(mission.stage, mission.STAGE_DRIVE)
+        self.assertFalse(mission.bandits)
+        atom.pos = entrance + pygame.Vector2(90, 0)
+        mission.update(0.1, **args)
+        self.assertEqual(mission.stage, mission.STAGE_AMBUSH)
+        self.assertEqual(len(mission.bandits), 4)
+        self.assertIsNone(mission.dialogue)
+
+    def test_blocked_spawn_retries_without_finishing_ambush(self):
+        mission = _make_mission(stage=night_delivery.NightDeliveryMission.STAGE_AMBUSH)
+        mission._update_copper_ai = lambda *args: None
+        mission._pick_bandit_spawn = lambda *args: None
+        atom = SimpleNamespace(pos=pygame.Vector2(constants.GUNSHOP_POS))
+        mission.update(0.1, atom=atom, car=None, in_car=False, wanted=None,
+                       projectiles=[], weapons=None)
+        self.assertFalse(mission._bandits_prepared)
+        self.assertIsNone(mission.dialogue)
+
     def test_bandit_spawns_inside_radius_and_separated(self):
         mission = _make_mission()
         # Keep the test on a small synthetic map instead of the world mask.

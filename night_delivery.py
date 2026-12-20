@@ -332,15 +332,22 @@ class NightDeliveryMission:
             self._update_copper_ai(dt, atom, car, in_car, col_mask, npc_cars, self.bandits)
 
         if self.stage == self.STAGE_DRIVE:
-            # Prepare the ambush as soon as the drive leg begins, long before
-            # the player reaches the gun shop. Positions are collision-checked.
-            if not self._bandits_prepared:
-                self._prepare_bandits(col_mask, player_pos, npc_cars)
-            if in_car and car.pos.distance_to(self.roadside_pos) < 90:
+            if player_pos.distance_to(pygame.Vector2(constants.GUNSHOP_POS)) <= 90:
                 self.stage = self.STAGE_AMBUSH
+                self._prepare_bandits(col_mask, player_pos, npc_cars)
+                if self._bandits_prepared:
+                    for bandit in self.bandits:
+                        bandit.activate_combat()
             return
 
         if self.stage == self.STAGE_AMBUSH:
+            # Retry if the location was temporarily blocked.
+            if not self._bandits_prepared:
+                self._prepare_bandits(col_mask, player_pos, npc_cars)
+                if not self._bandits_prepared:
+                    return
+                for bandit in self.bandits:
+                    bandit.activate_combat()
             # Group activation: if any bandit detects player < 420px or hears gunshot < 550px,
             # activate combat for entire group
             group_activated = False
@@ -612,7 +619,7 @@ class NightDeliveryMission:
         return False
 
     def _prepare_bandits(self, col_mask=None, player_pos=None, vehicles=None) -> None:
-        """Spawn the ambush early on the sidewalk before the gun shop entrance."""
+        """Create the complete group on available ground near the entrance."""
         vehicles = vehicles or []
         positions: list[pygame.Vector2] = []
         for _ in range(self.bandit_spawn_count):
@@ -620,6 +627,9 @@ class NightDeliveryMission:
             if spot is None:
                 break
             positions.append(spot)
+        if len(positions) != self.bandit_spawn_count:
+            self._bandits_prepared = False
+            return
         self.bandits = [
             self._bandit_factory((pos.x, pos.y)) for pos in positions
         ]
