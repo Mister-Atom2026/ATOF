@@ -77,9 +77,13 @@ def test_companion_steps_aside_when_player_overlaps():
     assert companion.pos.distance_to(pygame.Vector2(100, 100)) >= 42 - 1e-6
 
 
-def test_interior_rotation_has_antialiased_edges():
+def test_interior_rotation_matches_original_atom_rendering():
     sprite = pygame.Surface((48, 48), pygame.SRCALPHA)
     pygame.draw.polygon(sprite, (255, 130, 0), [(6, 24), (24, 6), (42, 24), (24, 42)])
-    rotated = engine._rotated_interior_sprite(sprite, 4.0, 37)
-    alpha = pygame.surfarray.array_alpha(rotated)
-    assert ((alpha > 0) & (alpha < 255)).any()
+    actual = pygame.Surface((300, 300), pygame.SRCALPHA)
+    expected = pygame.Surface((300, 300), pygame.SRCALPHA)
+    engine._draw_interior_actor_sprite(actual, sprite, (150, 150), 37, 4)
+    rotated = pygame.transform.rotate(sprite, -37)
+    scaled = pygame.transform.smoothscale(rotated, (rotated.get_width() * 4, rotated.get_height() * 4))
+    expected.blit(scaled, scaled.get_rect(center=(150, 150)))
+    assert pygame.image.tobytes(actual, "RGBA") == pygame.image.tobytes(expected, "RGBA")

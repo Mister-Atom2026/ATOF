@@ -915,42 +915,15 @@ def _actor_slide(start, destination, col_mask, vehicles):
 _HOUSE_ACTOR_SPRITE_SIZE = 48
 
 
-@lru_cache(maxsize=16)
-def _interior_sprite_at_zoom(sprite, zoom):
-    size = (max(1, round(sprite.get_width() * zoom)),
-            max(1, round(sprite.get_height() * zoom)))
-    # The indoor sprites are nearest-neighbour 3x copies of the 16px artwork.
-    # Interpolate from the artwork itself so its stepped edges are softened too.
-    source = pygame.transform.scale(sprite, (16, 16))
-    soft = pygame.transform.smoothscale(source.premul_alpha(), size)
-    nearest = pygame.transform.scale(source.premul_alpha(), size)
-    # Keep the original pixel-art colors inside the silhouette while smoothing its edge.
-    for y in range(size[1]):
-        for x in range(size[0]):
-            r, g, b, a = soft.get_at((x, y))
-            if a == 255:
-                soft.set_at((x, y), nearest.get_at((x, y)))
-            elif a:
-                alpha = max(0, min(255, round((a - 96) * 255 / 64)))
-                nr, ng, nb, na = nearest.get_at((x, y))
-                if na == 255:
-                    soft.set_at((x, y), (round(nr * alpha / 255), round(ng * alpha / 255),
-                                         round(nb * alpha / 255), alpha))
-                else:
-                    soft.set_at((x, y), (round(r * alpha / a), round(g * alpha / a),
-                                         round(b * alpha / a), alpha))
-    return soft
-
-
-@lru_cache(maxsize=128)
-def _rotated_interior_sprite(sprite, zoom, angle):
-    return pygame.transform.rotozoom(_interior_sprite_at_zoom(sprite, zoom), -angle, 1.0)
-
-
 def _draw_interior_actor_sprite(screen, sprite, center, angle, zoom):
-    # Rotate at display resolution to avoid magnifying the rotation's stair steps.
-    rotated = _rotated_interior_sprite(sprite, float(zoom), round(angle) % 360)
-    screen.blit(rotated, rotated.get_rect(center=center), special_flags=pygame.BLEND_PREMULTIPLIED)
+    """Draw indoor actors using Atom's original rotation and scaling."""
+    rotated = pygame.transform.rotate(sprite, -angle)
+    if zoom != 1.0:
+        rotated = pygame.transform.smoothscale(
+            rotated, (max(1, int(rotated.get_width() * zoom)),
+                      max(1, int(rotated.get_height() * zoom)))
+        )
+    screen.blit(rotated, rotated.get_rect(center=center))
 
 
 class CompanionAI:
