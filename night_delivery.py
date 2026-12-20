@@ -737,8 +737,8 @@ class NightDeliveryMission:
             sprite = self.copper_sprite
             if sprite.get_size() != (16, 16):
                 sprite = pygame.transform.scale(sprite, (16, 16))
-            render_angle = getattr(self.companion, "render_angle", 180.0)
-            rotated = pygame.transform.rotate(sprite, render_angle)
+            render_angle = getattr(self.companion, "render_angle", 0.0)
+            rotated = pygame.transform.rotate(sprite, -render_angle)
             screen.blit(rotated, rotated.get_rect(center=center))
         for bandit in self.bandits:
             if getattr(bandit, "is_alive", False):
