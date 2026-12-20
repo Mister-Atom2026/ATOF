@@ -65,12 +65,21 @@ def test_officer_steers_around_wall_corner_in_combat():
     assert officer.pos.x > start_x + 40
 
 
-def test_ambush_bandit_fires_continuous_bursts_with_player_ballistics():
+def test_ambush_bandit_matches_player_starter_pistol():
     import night_delivery
 
     pygame.init()
     if pygame.display.get_surface() is None:
         pygame.display.set_mode((1, 1))
+
+    pistol = engine.WeaponWheel.WEAPON_STATS["pistol"]
+    assert engine.HostileOfficer.WEAPON_DAMAGE == pistol["damage"]
+    assert engine.HostileOfficer.WEAPON_FIRE_DELAY == pistol["fire_delay"]
+    assert engine.HostileOfficer.WEAPON_PROJECTILE_SPEED == pistol["projectile_speed"]
+    assert engine.HostileOfficer.WEAPON_MAG_SIZE == pistol["mag_size"]
+    assert engine.HostileOfficer.WEAPON_RELOAD_TIME == pistol["reload_time"]
+    assert engine.HostileOfficer.WEAPON_RANGE == pistol["range"]
+    assert engine.HostileOfficer.WEAPON_NOISE_RADIUS == pistol["noise_radius"]
 
     mask = pygame.Surface((600, 400))
     mask.fill((255, 255, 255))
@@ -87,18 +96,17 @@ def test_ambush_bandit_fires_continuous_bursts_with_player_ballistics():
     )
     mission._bandits_prepared = True
     bandit = engine.HostileOfficer((100, 200))
-    bandit.burst_shots_left = 3
     bandit.fire_cooldown = 0.0
     bandit._reaction_delay = 0.0
     mission.bandits = [bandit]
-    player = engine.Player(300, 200)  # 200 px away (<= 380 px)
+    player = engine.Player(300, 200)
     car = engine.Car(500, 350)
     wanted = engine.WantedLevel()
     projectiles = []
     shot_times = []
 
     dt_sec = 0.05
-    for step in range(90):  # 4.5 seconds total — must fire > 1 burst
+    for step in range(90):  # 4.5 seconds total — single-shot pistol cadence (~1.0s)
         before = len(projectiles)
         mission.update(
             dt_sec * 60.0, atom=player, car=car, in_car=False,
@@ -107,15 +115,13 @@ def test_ambush_bandit_fires_continuous_bursts_with_player_ballistics():
         if len(projectiles) > before:
             shot_times.append(round(step * dt_sec, 2))
             for p in projectiles[before:]:
-                assert abs(p.velocity.length() - engine.PLAYER_PROJECTILE_SPEED) < 1e-3
+                assert p.damage == pistol["damage"]
+                assert abs(p.velocity.length() - pistol["projectile_speed"]) < 1e-3
                 assert p.texture == engine._player_projectile_texture()
 
-    assert len(shot_times) >= 5, f"Expected multiple bursts, got shots at {shot_times}"
-    # Inside the first burst: ~0.25s between shots.
+    assert len(shot_times) == 5, f"Expected 5 single pistol shots in 4.5s, got {shot_times}"
     gaps = [round(shot_times[i] - shot_times[i - 1], 2) for i in range(1, len(shot_times))]
-    assert any(0.20 <= g <= 0.35 for g in gaps), f"Expected ~0.25s burst gap, got {gaps}"
-    # Between bursts: ~1.1s pause.
-    assert any(g >= 1.0 for g in gaps), f"Expected ~1.1s pause between bursts, got {gaps}"
+    assert all(0.95 <= g <= 1.10 for g in gaps), f"Expected ~1.0s pistol cadence, got {gaps}"
 
 
 def test_four_ambush_bandits_respect_walls_cars_and_separation():

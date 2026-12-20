@@ -411,7 +411,7 @@ class NightDeliveryMission:
                 dist_to_player = bandit.pos.distance_to(player_pos)
                 has_los = self._line_clear(bandit.pos, player_pos, col_mask)
 
-                # Continuous burst shooting (3–4 shots @ 0.25s, 1.1s pause)
+                # Single-shot pistol cadence (1:1 player starter pistol stats)
                 if getattr(bandit, "is_reloading", False) or bandit.fire_cooldown > 0.0:
                     continue
 
@@ -422,10 +422,7 @@ class NightDeliveryMission:
                     bandit.is_reloading = True
                     bandit.reload_timer = bandit.WEAPON_RELOAD_TIME
                     continue
-                burst_range = float(getattr(bandit, "BURST_FIRE_RANGE", 380.0))
-                if not has_los or (
-                    dist_to_player > burst_range and dist_to_player >= bandit.WEAPON_RANGE
-                ):
+                if not has_los or dist_to_player >= bandit.WEAPON_RANGE:
                     continue
                 if hasattr(bandit, "wants_to_fire") and not bandit.wants_to_fire:
                     continue
@@ -442,7 +439,7 @@ class NightDeliveryMission:
                     if hasattr(bandit, "register_shot"):
                         bandit.register_shot()
                     else:
-                        bandit.fire_cooldown = getattr(bandit, "BURST_FIRE_INTERVAL", 0.25)
+                        bandit.fire_cooldown = bandit.WEAPON_FIRE_DELAY
                         bandit.ammo = ammo - 1
                         if bandit.ammo <= 0:
                             bandit.is_reloading = True
@@ -677,13 +674,9 @@ class NightDeliveryMission:
             # Use base pistol (Mathew 37) stats from HostileOfficer class
             bandit.magazine_size = bandit.WEAPON_MAG_SIZE
             bandit.ammo = bandit.WEAPON_MAG_SIZE
-            bandit.fire_cooldown = 0.25 + index * 0.15  # Staggered initial burst cooldown
+            bandit.fire_cooldown = 0.4 + index * 0.2  # Staggered initial pistol cooldown
             bandit.is_reloading = False
             bandit.reload_timer = 0.0
-            if hasattr(bandit, "BURST_SHOTS_MIN") and hasattr(bandit, "BURST_SHOTS_MAX"):
-                bandit.burst_shots_left = self._rng.randint(
-                    bandit.BURST_SHOTS_MIN, bandit.BURST_SHOTS_MAX
-                )
             if self.bandit_weapon_texture is not None:
                 bandit.weapon_texture = self.bandit_weapon_texture
         self._bandits_prepared = True

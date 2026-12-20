@@ -4688,24 +4688,20 @@ class HostileOfficer:
     COMBAT_MAX_DIST = 220.0              # maximum combat distance
     COMBAT_PREFERRED_DIST = 180.0        # preferred combat distance
     
-    # Shooting constraints & continuous burst fire (no aimbot)
+    # Shooting constraints (no aimbot)
     MAX_FIRE_ANGLE_DIFF = math.radians(12)  # 12 degrees max angle diff to fire
     REACTION_DELAY_MIN = 0.35  # seconds
     REACTION_DELAY_MAX = 0.7   # seconds
-    BURST_SHOTS_MIN = 3
-    BURST_SHOTS_MAX = 4
-    BURST_FIRE_INTERVAL = 0.25  # seconds between shots inside a burst
-    BURST_PAUSE = 1.1           # seconds pause between bursts
-    BURST_FIRE_RANGE = 380.0    # continuous burst range when player is visible
 
-    # Weapon stats (base pistol / Mathew 37 - no upgrades)
-    WEAPON_DAMAGE = 34.0
-    WEAPON_FIRE_DELAY = BURST_FIRE_INTERVAL
-    WEAPON_MAG_SIZE = 7
-    WEAPON_RELOAD_TIME = 1.55
-    WEAPON_PROJECTILE_SPEED = PLAYER_PROJECTILE_SPEED
-    WEAPON_RANGE = 900.0
-    WEAPON_NOISE_RADIUS = 700.0
+    # Weapon stats — 1:1 copy of player's starter pistol (Mathew 37, no upgrades)
+    _PISTOL_STATS = WeaponWheel.WEAPON_STATS["pistol"]
+    WEAPON_DAMAGE = _PISTOL_STATS["damage"]
+    WEAPON_FIRE_DELAY = _PISTOL_STATS["fire_delay"]
+    WEAPON_MAG_SIZE = _PISTOL_STATS["mag_size"]
+    WEAPON_RELOAD_TIME = _PISTOL_STATS["reload_time"]
+    WEAPON_PROJECTILE_SPEED = _PISTOL_STATS["projectile_speed"]
+    WEAPON_RANGE = _PISTOL_STATS["range"]
+    WEAPON_NOISE_RADIUS = _PISTOL_STATS["noise_radius"]
     
     def __init__(self, position):
         self.pos = pygame.Vector2(position)
@@ -4741,12 +4737,11 @@ class HostileOfficer:
         self.last_shot_time = 0.0
         self.aim_vector = pygame.Vector2(1, 0)
 
-        # Ammo, reload & continuous burst state (base pistol stats)
+        # Ammo & reload (1:1 starter pistol stats)
         self.magazine_size = self.WEAPON_MAG_SIZE
         self.ammo = self.WEAPON_MAG_SIZE
         self.is_reloading = False
         self.reload_timer = 0.0
-        self.burst_shots_left = random.randint(self.BURST_SHOTS_MIN, self.BURST_SHOTS_MAX)
         self.wants_to_fire = False
         
         # Reaction delay (randomized per bandit to avoid synchronized volleys)
@@ -4841,21 +4836,14 @@ class HostileOfficer:
         return diff
 
     def register_shot(self) -> None:
-        """Record one fired bullet and advance the 3–4 shot burst cycle."""
+        """Record one single pistol shot using exact starter-pistol cadence."""
         self.wants_to_fire = False
         self.ammo = max(0, int(self.ammo) - 1)
-        self.burst_shots_left -= 1
+        self.fire_cooldown = self.WEAPON_FIRE_DELAY
         self.last_shot_time = time.monotonic()
         if self.ammo <= 0:
             self.is_reloading = True
             self.reload_timer = self.WEAPON_RELOAD_TIME
-            self.burst_shots_left = random.randint(self.BURST_SHOTS_MIN, self.BURST_SHOTS_MAX)
-            self.fire_cooldown = self.BURST_PAUSE
-        elif self.burst_shots_left <= 0:
-            self.burst_shots_left = random.randint(self.BURST_SHOTS_MIN, self.BURST_SHOTS_MAX)
-            self.fire_cooldown = self.BURST_PAUSE
-        else:
-            self.fire_cooldown = self.BURST_FIRE_INTERVAL
 
     def _steer_around_obstacle(
         self, desired_dir: pygame.Vector2, probe_dist: float, col_mask, vehicles
@@ -4894,8 +4882,6 @@ class HostileOfficer:
             self._time_since_target_acquired = 0.0
             # New random reaction delay for this engagement
             self._reaction_delay = random.uniform(self.REACTION_DELAY_MIN, self.REACTION_DELAY_MAX)
-            if self.burst_shots_left <= 0:
-                self.burst_shots_left = random.randint(self.BURST_SHOTS_MIN, self.BURST_SHOTS_MAX)
 
     def update(
         self,
@@ -4910,7 +4896,7 @@ class HostileOfficer:
         player_car=None,
         frame_scale=None,
     ) -> None:
-        """Full physics update with aggressive combat AI and burst-fire intent.
+        """Full physics update with aggressive combat AI and single-shot pistol intent.
 
         Note: Actual projectile spawning is performed by the caller (mission or
         ``update_combat_system``), which reads ``self.wants_to_fire`` and calls
@@ -4931,10 +4917,6 @@ class HostileOfficer:
             if self.reload_timer <= 0.0:
                 self.is_reloading = False
                 self.ammo = self.magazine_size
-                if self.burst_shots_left <= 0:
-                    self.burst_shots_left = random.randint(
-                        self.BURST_SHOTS_MIN, self.BURST_SHOTS_MAX
-                    )
 
         vehicles = tuple(vehicles or ())
         if player_car is not None and all(vehicle is not player_car for vehicle in vehicles):
@@ -5062,7 +5044,8 @@ class HostileOfficer:
                 and not self.is_reloading
                 and self.ammo > 0
                 and self.fire_cooldown <= 0.0
-                and (dist <= self.BURST_FIRE_RANGE or (has_los and dist <= self.WEAPON_RANGE))
+                and has_los
+                and dist <= self.WEAPON_RANGE
             ):
                 self.wants_to_fire = True
         else:
@@ -8656,8 +8639,8 @@ def update_combat_system(
                 officer.pos,
                 target_position,
                 "police",
-                speed=PLAYER_PROJECTILE_SPEED,
-                damage=getattr(officer, "WEAPON_DAMAGE", 16.0),
+                speed=getattr(officer, "WEAPON_PROJECTILE_SPEED", PLAYER_PROJECTILE_SPEED),
+                damage=getattr(officer, "WEAPON_DAMAGE", WeaponWheel.WEAPON_STATS["pistol"]["damage"]),
                 texture=_player_projectile_texture(),
             )
             if projectile is not None:
@@ -8666,7 +8649,9 @@ def update_combat_system(
                 if hasattr(officer, "register_shot"):
                     officer.register_shot()
                 else:
-                    officer.fire_cooldown = 0.25
+                    officer.fire_cooldown = getattr(
+                        officer, "WEAPON_FIRE_DELAY", WeaponWheel.WEAPON_STATS["pistol"]["fire_delay"]
+                    )
 
     remaining_projectiles = []
     for projectile in projectiles:
