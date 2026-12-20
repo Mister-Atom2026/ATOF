@@ -987,7 +987,7 @@ class CompanionAI:
         self.velocity = pygame.Vector2(0, 0)
         self.angle = 0.0          # body angle (movement direction)
         self.move_angle = 0.0
-        self.render_angle = 180.0
+        self.render_angle = self.angle - 90.0
         self.turn_rate = self.TURN_RATE
         self.aim_angle = 0.0      # separate aim angle for combat
         
@@ -1050,6 +1050,8 @@ class CompanionAI:
         """Smoothly rotate toward target angle using shortest arc."""
         rate = turn_rate if turn_rate is not None else self.turn_rate
         self.angle = _actor_turn(self.angle, target_angle, dt, rate)
+        # Convert the movement heading to Atom's sprite rotation convention.
+        self.render_angle = self.angle - 90.0
 
     def _smooth_rotate_aim(self, target_angle: float, dt: float) -> None:
         """Smoothly rotate aim angle toward target (for combat)."""
@@ -1388,9 +1390,9 @@ class CompanionAI:
         center = (round(self.pos.x + offset_x), round(self.pos.y + offset_y))
         
         if self.image is not None and self.original_image is not None:
-            rotated = pygame.transform.rotate(self.original_image, self.render_angle)
-            rect = rotated.get_rect(center=center)
-            screen.blit(rotated, rect)
+            draw_atom_character(
+                screen, center[0], center[1], self.original_image, self.render_angle
+            )
         else:
             # Fallback when the sprite failed to load (non-orange marker)
             pygame.draw.circle(screen, (120, 190, 255), center, self.COLLISION_RADIUS)
