@@ -852,6 +852,18 @@ def _actor_can_stand(pos, col_mask, vehicles):
     return True
 
 
+def _vehicle_exit_position(vehicle, col_mask, vehicles):
+    """Find a pedestrian-sized space beside a vehicle."""
+    forward = traffic._forward(float(vehicle.angle))
+    side = pygame.Vector2(-forward.y, forward.x)
+    for distance in (50, 65, 80, 100):
+        for sign in (1, -1):
+            pos = pygame.Vector2(vehicle.pos) + side * distance * sign
+            if _pedestrian_path_clear(pos, pos, col_mask, 9, vehicles):
+                return pos
+    return None
+
+
 def _actor_slide(start, destination, col_mask, vehicles):
     """Move in short steps, sliding along a blocked axis."""
     current = pygame.Vector2(start)
@@ -9847,15 +9859,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         stolen_angle = npc.angle
         stolen_police = npc.is_police
         forward = pygame.Vector2(1, 0).rotate(stolen_angle + 180)
-        side = pygame.Vector2(-forward.y, forward.x)
-        driver_position = next((
-            pos for distance in (50, 65, 80, 100)
-            for sign in (1, -1)
-            for pos in (stolen_position + side * distance * sign,)
-            if _pedestrian_path_clear(
-                pos, pos, col_mask, 9, [*npc_cars, *parked_cars]
-            )
-        ), None)
+        driver_position = _vehicle_exit_position(npc, col_mask, [*npc_cars, *parked_cars])
         witnessed_theft = _has_witness(
             stolen_position, npc_cars,
             (*fleeing_drivers, *hostile_officers, *ambient_pedestrians), col_mask
