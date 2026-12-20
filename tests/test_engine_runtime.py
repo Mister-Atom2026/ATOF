@@ -415,14 +415,14 @@ class EngineRuntimeTests(unittest.TestCase):
 
     def test_ammo_and_wanted_hud_are_lowered_by_twenty_pixels(self):
         screen = SimpleNamespace(blit=Mock())
-        font = SimpleNamespace(render=Mock(return_value=object()))
+        font = pygame.font.Font(None, 24)
 
         with patch("engine._cached_ui_font", return_value=font):
             engine.draw_player_status(screen, None, 7, 48, 0, {})
 
         self.assertEqual(
             [call.args[1] for call in screen.blit.call_args_list],
-            [(20, 252), (20, 279)],
+            [(20, 252), (20, 279)] + [(20 + font.size("Wanted: ")[0] + 21 * i, 280) for i in range(5)],
         )
 
     def test_renderer_executes_callbacks_by_layer(self):

@@ -5901,6 +5901,22 @@ def draw_handgun(
     )
 
 
+@lru_cache(maxsize=2)
+def _wanted_skull_icon(active: bool):
+    """Draw a small skull without relying on font glyph coverage."""
+    icon = pygame.Surface((20, 22), pygame.SRCALPHA)
+    bone = (255, 190, 90) if active else (85, 77, 65)
+    dark = (35, 30, 26)
+    pygame.draw.ellipse(icon, bone, (2, 1, 16, 15))
+    pygame.draw.rect(icon, bone, (5, 11, 10, 8), border_radius=2)
+    pygame.draw.ellipse(icon, dark, (4, 7, 5, 5))
+    pygame.draw.ellipse(icon, dark, (11, 7, 5, 5))
+    pygame.draw.polygon(icon, dark, [(10, 11), (8, 15), (12, 15)])
+    pygame.draw.line(icon, dark, (8, 17), (8, 20), 1)
+    pygame.draw.line(icon, dark, (12, 17), (12, 20), 1)
+    return icon
+
+
 def draw_player_status(screen, player, ammo, reserve_ammo, wanted_level, labels,
                        fine=0, bribe_cost=0, notice=""):
     """Draw ammunition, wanted status and outstanding fines on the upper-left."""
@@ -5914,10 +5930,16 @@ def draw_player_status(screen, player, ammo, reserve_ammo, wanted_level, labels,
     ammo_surface = small_font.render(ammo_text, True, (255, 255, 255))
     screen.blit(ammo_surface, (20, 252))
 
-    stars = "* " * wanted_level + "- " * (5 - wanted_level)
-    wanted_text = labels.get("wanted", "Wanted: {stars}").format(stars=stars)
-    wanted_surface = small_font.render(wanted_text, True, (255, 190, 90))
+    template = labels.get("wanted", "Wanted: {stars}")
+    before, _, after = template.partition("{stars}")
+    wanted_surface = small_font.render(before, True, (255, 190, 90))
     screen.blit(wanted_surface, (20, 279))
+    x = 20 + wanted_surface.get_width()
+    for index in range(5):
+        screen.blit(_wanted_skull_icon(index < max(0, min(5, wanted_level))), (x, 280))
+        x += 21
+    if after:
+        screen.blit(small_font.render(after, True, (255, 190, 90)), (x, 279))
 
     if fine:
         fine_text = labels.get("fine", "Fine: {amount} ₭").format(amount=fine)
@@ -7402,52 +7424,21 @@ def _interaction_text(language, key):
 
 
 def _get_mission_objective_text(night_delivery, language: str) -> str | None:
-    """Get the current mission objective text based on mission stage and language."""
+    """Return the localized objective for the current mission stage."""
+    from mission_i18n import OBJECTIVES
+
     if night_delivery is None or night_delivery.done:
         return None
-    
-    stage = night_delivery.stage
-    
-    # Ukrainian texts (default)
-    uk_texts = {
-        night_delivery.STAGE_NOT_STARTED: "Ціль: Підійдіть до Міді",
-        night_delivery.STAGE_PICKUP_UZI: "Ціль: Дістаньтеся до збройового магазину",
-        night_delivery.STAGE_DRIVE: "Ціль: Дістаньтеся до збройового магазину",
-        night_delivery.STAGE_AMBUSH: "Ціль: Знешкодьте бандитів",
-        night_delivery.STAGE_CHASE: "Ціль: Поверніться додому та заберіть UZI",
-        night_delivery.STAGE_DONE: None,
+    stages = {
+        night_delivery.STAGE_PICKUP_UZI: 0,
+        night_delivery.STAGE_DRIVE: 1,
+        night_delivery.STAGE_AMBUSH: 2,
+        night_delivery.STAGE_CHASE: 3,
     }
-    
-    # English texts
-    en_texts = {
-        night_delivery.STAGE_NOT_STARTED: "Objective: Approach Copper",
-        night_delivery.STAGE_PICKUP_UZI: "Objective: Reach the gun shop",
-        night_delivery.STAGE_DRIVE: "Objective: Reach the gun shop",
-        night_delivery.STAGE_AMBUSH: "Objective: Eliminate the bandits",
-        night_delivery.STAGE_CHASE: "Objective: Return home and pick up UZI",
-        night_delivery.STAGE_DONE: None,
-    }
-    
-    # Russian texts
-    ru_texts = {
-        night_delivery.STAGE_NOT_STARTED: "Цель: Подойдите к Миди",
-        night_delivery.STAGE_PICKUP_UZI: "Цель: Достаньтесь до оружейного магазина",
-        night_delivery.STAGE_DRIVE: "Цель: Достаньтесь до оружейного магазина",
-        night_delivery.STAGE_AMBUSH: "Цель: Устраните бандитов",
-        night_delivery.STAGE_CHASE: "Цель: Вернитесь домой и заберите UZI",
-        night_delivery.STAGE_DONE: None,
-    }
-    
-    lang_lower = language.lower()
-    if lang_lower.startswith("укр") or lang_lower.startswith("uk"):
-        return uk_texts.get(stage)
-    elif lang_lower.startswith("en"):
-        return en_texts.get(stage)
-    elif lang_lower.startswith("ру") or lang_lower.startswith("ru"):
-        return ru_texts.get(stage)
-    else:
-        # Default to Ukrainian for other languages
-        return uk_texts.get(stage)
+    index = stages.get(night_delivery.stage)
+    if index is None:
+        return None
+    return OBJECTIVES.get(language, OBJECTIVES["English"])[index]
 
 
 _PROMPT_TEXT_COLOR = (245, 248, 252)

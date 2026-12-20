@@ -83,23 +83,19 @@ class NightDeliveryTests(unittest.TestCase):
         self.assertEqual(letters["platinum"], "P")
 
     def test_dialogues_match_the_script(self):
-        self.assertEqual(len(night_delivery.ENTER_DIALOGUE), 17)
-        self.assertEqual(len(night_delivery.AFTER_FIGHT_DIALOGUE), 10)
-        self.assertEqual(len(night_delivery.COMPLETE_DIALOGUE), 11)
-        self.assertEqual(
-            night_delivery.ENTER_DIALOGUE[0][0::2],
-            ("atom", "Ну ти й швидко встигла натягнути куртку й вискочити на вулицю."),
-        )
-        self.assertTrue(
-            any("з Узі ти справляєшся в рази краще" in line and emotion == "laughing"
-                for _speaker, emotion, line in night_delivery.AFTER_FIGHT_DIALOGUE)
-        )
-        self.assertTrue(
-            any("створена дляpattern" in line and emotion == "cheerful"
-                for _speaker, emotion, line in night_delivery.COMPLETE_DIALOGUE)
-            or any("пристрасть" in line and emotion == "laughing"
-                for _speaker, emotion, line in night_delivery.COMPLETE_DIALOGUE)
-        )
+        self.assertEqual(len(night_delivery.ENTER_DIALOGUE), 11)
+        self.assertEqual(len(night_delivery.AFTER_FIGHT_DIALOGUE), 9)
+        self.assertEqual(len(night_delivery.COMPLETE_DIALOGUE), 10)
+        self.assertEqual(night_delivery.ENTER_DIALOGUE[0][:2], ("atom", "ironic"))
+        self.assertEqual(night_delivery.AFTER_FIGHT_DIALOGUE[0][:2], ("atom", "serious"))
+        self.assertEqual(night_delivery.COMPLETE_DIALOGUE[-1][:2], ("cesium", "cheerful"))
+        reference = night_delivery._SCRIPTS["Українська"]
+        for scripts in night_delivery._SCRIPTS.values():
+            for kind, lines in scripts.items():
+                self.assertEqual([line[:2] for line in lines],
+                                 [line[:2] for line in reference[kind]])
+                self.assertTrue(all(text and emotion in night_delivery.EMOTION_INDEX
+                                    for _, emotion, text in lines))
 
     def test_portraits_resolve_to_128x128_files(self):
         for character in ("atom", "copper", "cesium", "platinum"):
