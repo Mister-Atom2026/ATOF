@@ -1509,24 +1509,31 @@ def _update_uwst_patrols(cars, wanted, target, col_mask, frame_scale):
         car.fine_response = False
         car.state = "chasing"
         car.siren_active = True
-        if level >= 2 and not car.deployed_officers and car.pos.distance_to(car.last_known_pos) < 110:
+        car.deployment_stopped = bool(level >= 2 and car.deployed_officers)
+        if level >= 2 and not car.deployed_officers and car.pos.distance_to(car.last_known_pos) <= 260:
+            forward = traffic._forward(car.angle)
+            side = pygame.Vector2(-forward.y, forward.x)
             spots = []
-            for radius in (55, 75, 95, 120):
-                for angle in range(0, 360, 30):
-                    pos = car.pos + pygame.Vector2(radius, 0).rotate(angle)
-                    if (_actor_can_stand(pos, col_mask, cars)
-                            and all(_actor_can_stand(pos + pygame.Vector2(5, 0).rotate(a),
-                                                     col_mask, cars) for a in range(0, 360, 45))
-                            and all(pos.distance_to(p) >= 20 for p in spots)):
-                        spots.append(pos)
-                    if len(spots) == 2:
-                        break
-                if len(spots) == 2:
+            for sign in (1, -1):
+                spot = next((
+                    car.pos + side * distance * sign
+                    for distance in (55, 65, 75, 90, 110)
+                    if _pedestrian_path_clear(
+                        car.pos + side * distance * sign,
+                        car.pos + side * distance * sign, col_mask, 9, cars
+                    )
+                ), None)
+                if spot is None:
                     break
+                spots.append(spot)
             if len(spots) == 2:
                 car.deployed_officers = [HostileOfficer(pos) for pos in spots]
+                car.deployment_stopped = True
                 for officer in car.deployed_officers:
                     officer.angle = (car.angle + 180) % 360
+        if car.deployment_stopped:
+            car.current_speed = car.speed = 0.0
+            car.motion_velocity.update(0, 0)
         for officer in getattr(car, "deployed_officers", ()):
             if not officer.is_alive:
                 continue
@@ -8391,6 +8398,7 @@ def update_combat_system(
         for police in npc_cars:
             if (
                 not getattr(police, "is_police", False)
+                or getattr(police, "is_uwst", False)
                 or not getattr(police, "is_alive", True)
                 or police.pos.distance_to(target_position) > 650
                 or police.fire_cooldown > 0

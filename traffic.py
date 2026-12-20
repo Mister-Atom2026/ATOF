@@ -1417,6 +1417,10 @@ class PoliceTrafficCar(TrafficCar):
             # respawn sweep can retire it at the right time.
             self.death_timer = max(0.0, self.death_timer - frame_scale)
             return
+        if getattr(self, "deployment_stopped", False):
+            self.current_speed = self.speed = 0.0
+            self.motion_velocity.update(0, 0)
+            return
         if self.is_arrested:
             self.current_speed = self.speed = 0
             self.horn_pause_timer = 0
