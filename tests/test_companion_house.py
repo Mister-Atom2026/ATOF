@@ -50,3 +50,19 @@ def test_house_draws_companion_in_same_camera_space():
     point = (round(companion.pos.x * engine.INTERIOR_CAMERA_ZOOM - cam_x),
              round(companion.pos.y * engine.INTERIOR_CAMERA_ZOOM - cam_y))
     assert screen.get_at(point)[:3] == (255, 0, 255)
+
+
+def test_companion_matches_atom_interior_sprite_size_and_rotation():
+    source = pygame.Surface((16, 16), pygame.SRCALPHA)
+    pygame.draw.polygon(source, (220, 130, 40), [(2, 5), (12, 3), (14, 10), (8, 14), (3, 10)])
+    companion = engine.CompanionAI((120, 120))
+    companion.image = companion.original_image = source
+    player = engine.HousePlayer(120, 120)
+    player.image = pygame.transform.scale(source, (48, 48))
+    for angle in (0, 30, 45, 90, 135, 180, 270):
+        companion.render_angle = player.angle = angle
+        actual = pygame.Surface((300, 300), pygame.SRCALPHA)
+        expected = pygame.Surface((300, 300), pygame.SRCALPHA)
+        companion.draw(actual, 0, 0, zoom=4)
+        player.draw(expected, 0, 0, zoom=4)
+        assert pygame.image.tobytes(actual, "RGBA") == pygame.image.tobytes(expected, "RGBA")

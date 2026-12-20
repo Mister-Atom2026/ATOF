@@ -912,6 +912,9 @@ def _actor_slide(start, destination, col_mask, vehicles):
     return current
 
 
+_HOUSE_ACTOR_SPRITE_SIZE = 48
+
+
 class CompanionAI:
     """Reusable follow-the-player companion brain with hysteresis state machine + breadcrumbs.
 
@@ -1016,6 +1019,8 @@ class CompanionAI:
         # Load sprite
         self.original_image: pygame.Surface | None = None
         self.image: pygame.Surface | None = None
+        self._interior_sprite_source = None
+        self._interior_sprite = None
         try:
             raw = load_image("characters/copper.png", alpha=True)
             self.original_image = pygame.transform.scale(raw, (self.SPRITE_SIZE, self.SPRITE_SIZE))
@@ -1421,10 +1426,15 @@ class CompanionAI:
                     screen, center[0], center[1], self.original_image, self.render_angle
                 )
             else:
-                rotated = pygame.transform.rotate(self.original_image, -self.render_angle)
+                if self._interior_sprite_source is not self.original_image:
+                    self._interior_sprite = pygame.transform.scale(
+                        self.original_image, (_HOUSE_ACTOR_SPRITE_SIZE, _HOUSE_ACTOR_SPRITE_SIZE)
+                    )
+                    self._interior_sprite_source = self.original_image
+                rotated = pygame.transform.rotate(self._interior_sprite, -self.render_angle)
                 scaled = pygame.transform.smoothscale(
-                    rotated, (max(1, round(rotated.get_width() * zoom)),
-                              max(1, round(rotated.get_height() * zoom)))
+                    rotated, (max(1, int(rotated.get_width() * zoom)),
+                              max(1, int(rotated.get_height() * zoom)))
                 )
                 screen.blit(scaled, scaled.get_rect(center=center))
         else:
@@ -2698,7 +2708,9 @@ class HousePlayer:
         self.image = None
         try:
             raw = load_image("characters/atom.png", alpha=True)
-            self.image = pygame.transform.scale(raw, (48, 48))
+            self.image = pygame.transform.scale(
+                raw, (_HOUSE_ACTOR_SPRITE_SIZE, _HOUSE_ACTOR_SPRITE_SIZE)
+            )
         except (pygame.error, OSError) as exc:
             print(f"Помилка завантаження characters/atom.png для хати: {exc}")
 
