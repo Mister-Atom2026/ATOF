@@ -40,7 +40,7 @@ GARAGE_RADIUS = 100
 # and ambush spawn, so they always stay glued to the real entrance.
 GUNSHOP_POS = (10027, 4902)
 GUNSHOP_RADIUS = 80
-NPC_TRAFFIC_LIMIT = 52
+NPC_TRAFFIC_LIMIT = 26
 NPC_RESPAWN_SECONDS = 60.0
 NPC_PEDESTRIAN_LIMIT = 0
 

@@ -1470,13 +1470,16 @@ def _update_uwst_patrols(cars, wanted, target, col_mask, frame_scale):
     while len(patrols) < level:
         nodes = sorted(traffic.TRAFFIC_NODES, key=lambda node:
                        abs(pygame.Vector2(traffic.TRAFFIC_NODES[node]["pos"]).distance_to(target.pos) - 650))
-        node = next((node for node in nodes if not
-                     _vehicle_preservation.is_spawn_crowded(
-                         pygame.Vector2(traffic.TRAFFIC_NODES[node]["pos"]), cars)), None)
-        if node is None:
+        car = None
+        for node in nodes:
+            candidate = traffic.PoliceTrafficCar(node, max((c.id for c in cars), default=0) + 1)
+            if traffic.can_spawn_traffic_car(candidate, cars, (target.pos,), col_mask):
+                car = candidate
+                break
+        if car is None:
             break
-        car = traffic.PoliceTrafficCar(node, max((c.id for c in cars), default=0) + 1)
         car.is_uwst = True
+        car.mass = _constants.VEHICLE_CONFIGS["sedan"]["mass"]
         car.deployed_officers = []
         cars.append(car)
         patrols.append(car)
@@ -9084,7 +9087,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
     last_quest_gps_key = None
     keyboard = KeyboardState()
     # Spawn the configured traffic and police at game start.
-    npc_cars = traffic.init_traffic(_constants.NPC_TRAFFIC_LIMIT)
+    npc_cars = []
     traffic_respawn_timer = 0.0
     fleeing_drivers: list[FleeingDriver] = []
     ambient_pedestrians: list[AmbientPedestrian] = []
@@ -9257,6 +9260,10 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
     safe_city_spawn = _safe_city_spawn(col_mask, atom.pos)
     if safe_city_spawn is not None:
         atom.pos.update(safe_city_spawn)
+    npc_cars.extend(traffic.spawn_local_traffic(
+        _constants.NPC_TRAFFIC_LIMIT, atom.pos, player_positions=(atom.pos, car.pos),
+        col_mask=col_mask,
+    ))
     apply_car_upgrades(car)
     saved_garage_cars = game_save.get("garage_cars") if game_save else None
     garage_cars = list(saved_garage_cars or [])
@@ -9840,7 +9847,15 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         stolen_angle = npc.angle
         stolen_police = npc.is_police
         forward = pygame.Vector2(1, 0).rotate(stolen_angle + 180)
-        driver_position = stolen_position - forward * 35
+        side = pygame.Vector2(-forward.y, forward.x)
+        driver_position = next((
+            pos for distance in (50, 65, 80, 100)
+            for sign in (1, -1)
+            for pos in (stolen_position + side * distance * sign,)
+            if _pedestrian_path_clear(
+                pos, pos, col_mask, 9, [*npc_cars, *parked_cars]
+            )
+        ), None)
         witnessed_theft = _has_witness(
             stolen_position, npc_cars,
             (*fleeing_drivers, *hostile_officers, *ambient_pedestrians), col_mask
@@ -9849,7 +9864,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             wanted.raise_level(1, reason="theft")
             honor_and_respect.change(honor=-15, respect=-8)
         if not stolen_police:
-            fleeing_drivers.append(FleeingDriver(driver_position, atom.pos))
+            if driver_position is not None:
+                fleeing_drivers.append(FleeingDriver(driver_position, atom.pos))
             honor_and_respect.change(honor=-8, respect=-5)
 
         # Only the singled-out NPC is retired.  Its sprite is replaced by the
@@ -11530,19 +11546,21 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                 # dead NPC in one sweep makes neighbouring cars pop out of
                 # existence together with their sprites and collision masks.
                 npc_cars[:] = _vehicle_preservation.alive_or_fading(npc_cars)
+                # Retire distant traffic before replenishing the active area.
+                npc_cars[:] = [
+                    npc for npc in npc_cars
+                    if getattr(npc, "is_police", False)
+                    or not getattr(npc, "is_alive", True)
+                    or npc.pos.distance_squared_to(target.pos) <= 2200 ** 2
+                ]
                 missing_npcs = _constants.NPC_TRAFFIC_LIMIT - sum(
                     not getattr(npc, "is_police", False) for npc in npc_cars
                 )
                 if missing_npcs > 0:
-                    # Never drop a fresh car on top of one that is already
-                    # there - overlapping spawns read as cars "vanishing".
-                    fresh_cars = traffic.init_traffic(missing_npcs)
-                    npc_cars.extend(
-                        fresh for fresh in fresh_cars
-                        if not _vehicle_preservation.is_spawn_crowded(
-                            fresh.pos, npc_cars
-                        )
-                    )
+                    npc_cars.extend(traffic.spawn_local_traffic(
+                        missing_npcs, target.pos, [*npc_cars, *parked_cars],
+                        (atom.pos, car.pos), col_mask,
+                    ))
             # Parked cars are solid world objects, not decoration — include them
             # in every vehicle/pedestrian collision check.
             traffic_obstacles = collision_obstacles(npc_cars, parked_cars, car)

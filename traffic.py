@@ -557,6 +557,8 @@ def resolve_vehicle_contacts(cars, col_mask=None, frame_scale=1.0):
         first_rect = _rotated_car_rect(first, first.pos)
         first_mask = _vehicle_mask(first)
         for second in vehicles[first_index + 1:]:
+            if (pygame.Vector2(first.pos) - second.pos).length_squared() > 250 ** 2:
+                continue
             second_rect = _rotated_car_rect(second, second.pos)
             if not first_rect.colliderect(second_rect):
                 continue
@@ -731,6 +733,12 @@ def _probe_sensor_wall(car, angle, max_distance, col_mask):
 def _traffic_sensors(car, obstacles, col_mask):
     """Return eight nearest obstacle distances, indexed by SENSOR_LAYOUT."""
     origin = pygame.Vector2(car.pos)
+    obstacles = [
+        other for other in obstacles or ()
+        if other is not car and getattr(other, "is_alive", True)
+        and getattr(other, "pos", None) is not None
+        and (pygame.Vector2(other.pos) - origin).length_squared() <= 250 ** 2
+    ]
     results = []
     for angle_offset, maximum in SENSOR_LAYOUT:
         angle = car.angle + angle_offset
@@ -1548,3 +1556,58 @@ def init_traffic(count, police_chance=0):
         car = car_type(start_node, car_id)
         cars.append(car)
     return cars
+
+
+def can_spawn_traffic_car(car, cars, player_positions=(), col_mask=None):
+    """Check spawn clearance against the player, world and vehicle silhouettes."""
+    if any(pos is not None and (pygame.Vector2(car.pos) - pos).length_squared() < 300 ** 2
+           for pos in player_positions):
+        return False
+    rect = _rotated_car_rect(car, car.pos)
+    mask = _vehicle_mask(car)
+    for other in cars:
+        if other is car or getattr(other, "pos", None) is None:
+            continue
+        other_rect = _rotated_car_rect(other, other.pos)
+        if rect.colliderect(other_rect):
+            offset = (other_rect.left - rect.left, other_rect.top - rect.top)
+            if mask.overlap(_vehicle_mask(other), offset) is not None:
+                return False
+    return can_move_to(car, car.pos, (), col_mask)
+
+
+def spawn_local_traffic(count, focus, cars=(), player_positions=(), col_mask=None):
+    """Place traffic on road segments in the active area, with bounded attempts."""
+    if count <= 0:
+        return []
+    focus = pygame.Vector2(focus)
+    segments = []
+    for node, data in TRAFFIC_NODES.items():
+        start = pygame.Vector2(data["pos"])
+        for next_node in data["next"]:
+            end = pygame.Vector2(TRAFFIC_NODES[next_node]["pos"])
+            direction = end - start
+            if not direction.length_squared():
+                continue
+            t = max(0.0, min(1.0, (focus - start).dot(direction) / direction.length_squared()))
+            nearest = start + direction * t
+            if nearest.distance_squared_to(focus) <= 1700 ** 2:
+                segments.append((node, start, direction, t))
+    if not segments:
+        return []
+    spawned = []
+    next_id = max((getattr(car, "id", -1) for car in cars), default=-1) + 1
+    for _ in range(count * 20):
+        if len(spawned) >= count:
+            break
+        node, start, direction, t = random.choice(segments)
+        spread = 1700 / direction.length()
+        fraction = random.uniform(max(0.0, t - spread), min(1.0, t + spread))
+        car = TrafficCar(node, next_id + len(spawned))
+        car.pos = start + direction * fraction
+        car.angle = math.degrees(math.atan2(direction.y, direction.x)) + 180
+        if car.pos.distance_squared_to(focus) > 1700 ** 2:
+            continue
+        if can_spawn_traffic_car(car, (*cars, *spawned), player_positions, col_mask):
+            spawned.append(car)
+    return spawned
