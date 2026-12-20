@@ -165,6 +165,182 @@ def _has_clear_line_of_sight(start, end, col_mask):
     return not projectile_hits_wall(start, end, col_mask)
 
 
+VISION_ANGLE = 80.0
+VISION_RADIUS = 350.0
+_VISION_HALF_COS = math.cos(math.radians(VISION_ANGLE / 2))
+
+
+def _vision_ray_end(start, end, obstacle_mask):
+    """Trace every pixel along a sensor ray, stopping at the first wall."""
+    x, y = round(start[0]), round(start[1])
+    end_x, end_y = round(end[0]), round(end[1])
+    if obstacle_mask is None:
+        return pygame.Vector2(end)
+    width, height = obstacle_mask.get_size()
+    dx, dy = abs(end_x - x), -abs(end_y - y)
+    sx, sy = (1 if x < end_x else -1), (1 if y < end_y else -1)
+    error = dx + dy
+    last = pygame.Vector2(x, y)
+    while 0 <= x < width and 0 <= y < height and not obstacle_mask.get_at((x, y)):
+        last.update(x, y)
+        if x == end_x and y == end_y:
+            break
+        twice = 2 * error
+        move_x, move_y = twice >= dy, twice <= dx
+        if move_x and move_y:
+            # Do not allow a ray through the corner of two touching walls.
+            nx, ny = x + sx, y + sy
+            if not (0 <= nx < width and 0 <= ny < height):
+                break
+            if obstacle_mask.get_at((nx, y)) or obstacle_mask.get_at((x, ny)):
+                break
+        if move_x:
+            error += dy
+            x += sx
+        if move_y:
+            error += dx
+            y += sy
+    return last
+
+
+def line_of_sight(start, end, col_mask):
+    """Check a straight sensor line against the static city collision mask."""
+    if col_mask is None:
+        return True
+    obstacle_mask = traffic._world_obstacle_mask(col_mask)
+    return _vision_ray_end(start, end, obstacle_mask).distance_squared_to(
+        pygame.Vector2(round(end[0]), round(end[1]))
+    ) == 0 and (
+        0 <= round(end[0]) < obstacle_mask.get_size()[0]
+        and 0 <= round(end[1]) < obstacle_mask.get_size()[1]
+        and not obstacle_mask.get_at((round(end[0]), round(end[1])))
+    )
+
+
+def _sensor_forward(unit):
+    # Traffic and patrol drones share the angle convention used by traffic._forward.
+    return traffic._forward(float(unit.angle))
+
+
+def vision_cone_contains(unit, position, col_mask):
+    """Test range, facing and wall visibility for one patrol sensor."""
+    delta = pygame.Vector2(position) - unit.pos
+    distance_squared = delta.length_squared()
+    if distance_squared > VISION_RADIUS ** 2:
+        return False
+    if distance_squared and delta.dot(_sensor_forward(unit)) < math.sqrt(distance_squared) * _VISION_HALF_COS - 1e-9:
+        return False
+    return line_of_sight(unit.pos, position, col_mask)
+
+
+def _vision_cone_polygon(unit, col_mask):
+    """Sample the visible sector, clipping each ray at static walls."""
+    obstacles = traffic._world_obstacle_mask(col_mask) if col_mask is not None else None
+    forward = _sensor_forward(unit)
+    points = [pygame.Vector2(unit.pos)]
+    for index in range(41):
+        direction = forward.rotate(-VISION_ANGLE / 2 + VISION_ANGLE * index / 40)
+        points.append(_vision_ray_end(unit.pos, unit.pos + direction * VISION_RADIUS, obstacles))
+    return points
+
+
+class PatrolDrone:
+    """A small autonomous city patrol unit following a collision-checked loop."""
+
+    def __init__(self, waypoints):
+        self.waypoints = [pygame.Vector2(point) for point in waypoints]
+        self.pos = self.waypoints[0].copy()
+        self.next_waypoint = 1 % len(self.waypoints)
+        direction = self.waypoints[self.next_waypoint] - self.pos
+        self.angle = math.degrees(math.atan2(direction.y, direction.x)) + 180
+        self.is_alive = True
+
+    def update(self, frame_scale):
+        distance = max(0.0, frame_scale) * 45.0 / 60.0
+        # Modulo avoids excessive work if a caller supplies a very large step.
+        loop_length = sum(a.distance_to(b) for a, b in zip(
+            self.waypoints, self.waypoints[1:] + self.waypoints[:1]
+        ))
+        if not loop_length:
+            return
+        distance %= loop_length
+        while distance > 0:
+            delta = self.waypoints[self.next_waypoint] - self.pos
+            length = delta.length()
+            if length:
+                self.angle = math.degrees(math.atan2(delta.y, delta.x)) + 180
+            if length > distance:
+                self.pos += delta * (distance / length)
+                break
+            self.pos.update(self.waypoints[self.next_waypoint])
+            distance -= length
+            self.next_waypoint = (self.next_waypoint + 1) % len(self.waypoints)
+
+    def draw(self, screen, off_x, off_y):
+        center = self.pos + (off_x, off_y)
+        if not screen.get_rect().inflate(32, 32).collidepoint(center):
+            return
+        forward = _sensor_forward(self)
+        side = forward.rotate(90)
+        body = [center + forward * 10, center + side * 7,
+                center - forward * 9, center - side * 7]
+        pygame.draw.polygon(screen, (45, 66, 90), body)
+        pygame.draw.polygon(screen, (130, 185, 220), body, 2)
+        pygame.draw.circle(screen, (255, 65, 65), center + forward * 4, 3)
+
+
+def _create_patrol_drones(col_mask):
+    """Find short, wall-free patrol loops near city landmarks."""
+    if col_mask is None:
+        return []
+    drones = []
+    for anchor in (_constants.GARAGE_POS, _constants.GUNSHOP_POS,
+                   _constants.NIGHT_DELIVERY_COPPER_POS):
+        found = False
+        for radius in range(0, 321, 40):
+            offsets = [(0, 0)] if radius == 0 else [
+                (dx, dy) for dx in range(-radius, radius + 1, 40)
+                for dy in range(-radius, radius + 1, 40)
+                if max(abs(dx), abs(dy)) == radius
+            ]
+            for dx, dy in offsets:
+                x, y = anchor[0] + dx, anchor[1] + dy
+                points = [(x - 40, y - 40), (x + 40, y - 40),
+                          (x + 40, y + 40), (x - 40, y + 40)]
+                if all(line_of_sight(a, b, col_mask) for a, b in
+                       zip(points, points[1:] + points[:1])):
+                    drones.append(PatrolDrone(points))
+                    found = True
+                    break
+            if found:
+                break
+    return drones
+
+
+def _draw_radar_patrols(surface, patrols, col_mask, ratio_x, ratio_y, offset):
+    """Draw wall-clipped sensor sectors and blue/red patrol markers."""
+    markers = []
+    for index, unit in enumerate(patrols):
+        if not getattr(unit, "is_alive", True):
+            continue
+        center = pygame.Vector2(unit.pos.x * ratio_x + offset[0],
+                                unit.pos.y * ratio_y + offset[1])
+        if not surface.get_rect().inflate(
+            2 * VISION_RADIUS * ratio_x, 2 * VISION_RADIUS * ratio_y
+        ).collidepoint(center):
+            continue
+        color = (55, 145, 255) if index % 2 == 0 else (255, 65, 75)
+        points = _vision_cone_polygon(unit, col_mask)
+        mapped = [(round(p.x * ratio_x + offset[0]), round(p.y * ratio_y + offset[1]))
+                  for p in points]
+        pygame.draw.polygon(surface, (*color, 65), mapped)
+        markers.append((center, color))
+    for center, color in markers:
+        pygame.draw.circle(surface, (45, 135, 255), center, 5)
+        pygame.draw.circle(surface, (255, 65, 75), center, 3)
+        pygame.draw.circle(surface, color, center, 5, 1)
+
+
 def _is_solid_pixel(pixel) -> bool:
     """Collision-map convention: red walls and near-black solid blocks are solid."""
     if pixel.r > 200 and pixel.g < 50 and pixel.b < 50:  # red wall
@@ -1296,7 +1472,7 @@ def _despawn_stalled_traffic(
 
 def _assign_police_pursuit(
     npc_cars, player_target, wanted_level, outstanding_fine=0,
-    col_mask=None, frame_scale=1.0,
+    col_mask=None, frame_scale=1.0, use_vision_cones=False,
 ):
     patrols = [
         npc for npc in npc_cars
@@ -1308,10 +1484,13 @@ def _assign_police_pursuit(
     visible_patrols = []
     searching_patrols = []
     for police in patrols:
-        visible = (
-            police.pos.distance_to(player_target.pos) <= response_range
-            and _has_clear_line_of_sight(player_target.pos, police.pos, col_mask)
-        )
+        if use_vision_cones:
+            visible = vision_cone_contains(police, player_target.pos, col_mask)
+        else:
+            visible = (
+                police.pos.distance_to(player_target.pos) <= response_range
+                and _has_clear_line_of_sight(player_target.pos, police.pos, col_mask)
+            )
         police.has_visual_contact = visible
         if visible:
             police.last_known_pos = pygame.Vector2(player_target.pos)
@@ -5902,10 +6081,10 @@ def draw_handgun(
 
 
 @lru_cache(maxsize=2)
-def _wanted_skull_icon(active: bool):
+def _wanted_skull_icon(active: bool, bright=True):
     """Draw a small skull without relying on font glyph coverage."""
     icon = pygame.Surface((20, 22), pygame.SRCALPHA)
-    bone = (255, 190, 90) if active else (85, 77, 65)
+    bone = ((255, 190, 90) if bright else (145, 110, 72)) if active else (85, 77, 65)
     dark = (35, 30, 26)
     pygame.draw.ellipse(icon, bone, (2, 1, 16, 15))
     pygame.draw.rect(icon, bone, (5, 11, 10, 8), border_radius=2)
@@ -5918,7 +6097,7 @@ def _wanted_skull_icon(active: bool):
 
 
 def draw_player_status(screen, player, ammo, reserve_ammo, wanted_level, labels,
-                       fine=0, bribe_cost=0, notice=""):
+                       fine=0, bribe_cost=0, notice="", alert_scanned=True):
     """Draw ammunition, wanted status and outstanding fines on the upper-left."""
     small_font = _cached_ui_font(None, 24)
 
@@ -5936,7 +6115,7 @@ def draw_player_status(screen, player, ammo, reserve_ammo, wanted_level, labels,
     screen.blit(wanted_surface, (20, 279))
     x = 20 + wanted_surface.get_width()
     for index in range(5):
-        screen.blit(_wanted_skull_icon(index < max(0, min(5, wanted_level))), (x, 280))
+        screen.blit(_wanted_skull_icon(index < max(0, min(5, wanted_level)), alert_scanned), (x, 280))
         x += 21
     if after:
         screen.blit(small_font.render(after, True, (255, 190, 90)), (x, 279))
@@ -6023,6 +6202,8 @@ def draw_gta_minimap(
     preserve_aspect=False,
     zoom=0.1,
     mission_markers=None,
+    patrols=(),
+    collision_mask=None,
 ):
     """Draw a circular radar with separate hunger and health progress arcs."""
 
@@ -6078,6 +6259,7 @@ def draw_gta_minimap(
         bg_img, (int(map_scale_x), int(map_scale_y))
     )
     mini_surf.blit(temp, (ox, oy))
+    _draw_radar_patrols(mini_surf, patrols, collision_mask, ratio_x, ratio_y, (ox, oy))
 
     # City radars mark the house; the interior radar does not need that icon.
     if house_pos is not None:
@@ -8146,6 +8328,7 @@ def update_combat_system(
     frame_scale, fleeing_drivers, hostile_officers, npc_cars, projectiles,
     atom, car, in_car, col_mask, wanted, honor_and_respect,
     shot_sound=None, vehicle_obstacles=(), shot_noise=None, witnesses=(),
+    scanner_visible=None,
 ):
     """Update all combat-related entities and handle projectile collisions."""
     for driver in fleeing_drivers:
@@ -8192,7 +8375,7 @@ def update_combat_system(
             wanted.raise_level(3, reason="shooting")
     if in_car:
         wanted.report_speeding(abs(car.speed) * 8.0, witnessed=police_visible)
-    wanted.update(frame_scale, visible_police=police_visible)
+    wanted.update(frame_scale, visible_police=police_visible, scanner_visible=scanner_visible)
 
     if wanted.level:
         target_position = player_position
@@ -8364,6 +8547,7 @@ def build_game_state_data(game_state, atom, atom_h, car, weapons, wanted,
         "respect": honor_and_respect.respect,
         "wanted_level": wanted.level,
         "wanted_escape_timer": wanted.escape_timer,
+        "wanted_scanner_alert": getattr(wanted, "scanner_alert_enabled", False),
         "wanted_fines": getattr(wanted, "fines", 0),
         "house_player": {
             "x": atom_h.pos.x,
@@ -9005,6 +9189,11 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         game_save.get("wanted_escape_timer", 0) if game_save else 0,
         game_save.get("wanted_fines", 0) if game_save else 0,
     )
+    wanted.enable_scanner_alert(
+        restore_remaining=bool(game_save and game_save.get("wanted_scanner_alert"))
+    )
+    patrol_drones = _create_patrol_drones(col_mask)
+    alert_scanned = False
     # --- Time and lighting ---
     game_time = game_save.get("game_time", 480.0) if game_save else 480.0
     weather = WeatherSystem()
@@ -9712,6 +9901,13 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         weapons.reload(game_audio)
 
     def update_combat(frame_scale):
+        nonlocal alert_scanned
+        target_position = (car if in_car else atom).pos
+        patrols = (*patrol_drones, *(npc for npc in npc_cars if getattr(npc, "is_police", False)))
+        alert_scanned = any(
+            getattr(unit, "is_alive", True) and vision_cone_contains(unit, target_position, col_mask)
+            for unit in patrols
+        )
         update_combat_system(frame_scale, fleeing_drivers, hostile_officers, npc_cars,
                                     projectiles, atom, car, in_car, col_mask, wanted,
                                     honor_and_respect,
@@ -9721,7 +9917,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                                         car,
                                     ],
                                     shot_noise=weapons.consume_shot_noise(),
-                                    witnesses=ambient_pedestrians)
+                                    witnesses=ambient_pedestrians,
+                                    scanner_visible=alert_scanned)
 
     def save_sleep_game():
         if tutorial_mode:
@@ -11321,8 +11518,10 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             # 1. Update traffic and police.
             _assign_police_pursuit(
                 npc_cars, target, wanted.level, wanted.fines,
-                col_mask=col_mask, frame_scale=frame_scale,
+                col_mask=col_mask, frame_scale=frame_scale, use_vision_cones=True,
             )
+            for drone in patrol_drones:
+                drone.update(frame_scale)
             for npc in npc_cars:
                 # Pass the arguments used by traffic.py.
                 npc.update(
@@ -11633,6 +11832,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                 draw_car_smoke(screen, car, off_x, off_y)
                 for npc in npc_cars:
                     npc.draw(screen, off_x, off_y)
+                for drone in patrol_drones:
+                    drone.draw(screen, off_x, off_y)
                 for driver in fleeing_drivers:
                     driver.draw(screen, off_x, off_y)
                 for pedestrian in ambient_pedestrians:
@@ -11698,6 +11899,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     fine=wanted.fines,
                     bribe_cost=wanted.bribe_cost(),
                     notice=wanted_notice,
+                    alert_scanned=alert_scanned,
                 )
                 weapons.draw(screen, t)
                 draw_gta_minimap(
@@ -11711,6 +11913,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     hunger=survival.hunger,
                     health=atom.health,
                     mission_markers=active_mission_markers(),
+                    patrols=(*patrol_drones, *(npc for npc in npc_cars if getattr(npc, "is_police", False))),
+                    collision_mask=col_mask,
                 )
                 
                 # Draw current mission objective (top-left panel)

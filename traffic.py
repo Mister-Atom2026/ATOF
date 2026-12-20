@@ -319,9 +319,13 @@ def _build_obstacle_mask(col_mask):
         col_mask, (0, 0, 0), (49, 49, 49, 255)
     )
     red_walls = pygame.mask.from_threshold(
-        col_mask, (228, 24, 24), (27, 25, 25, 255)
+        col_mask, (228, 24, 24), (28, 25, 25, 255)
     )
     dark_blocks.draw(red_walls, (0, 0))
+    canonical_walls = pygame.mask.from_threshold(
+        col_mask, _constants.C_WALL, (1, 1, 1, 255)
+    )
+    dark_blocks.draw(canonical_walls, (0, 0))
     return dark_blocks
 
 

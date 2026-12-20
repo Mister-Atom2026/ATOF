@@ -16,6 +16,8 @@ BRIBE_COST_PER_LEVEL = 500
 MIN_BRIBE_COST = 300
 #: One wanted star fades after twelve seconds out of police sight at 60 FPS.
 STAR_DECAY_FRAMES = 12 * 60
+# The city scanner uses simulated 60 Hz frames, independently of display FPS.
+SCANNER_DECAY_FRAMES = 30 * 60
 #: Hard cap for a single outstanding fine (keeps saves sane).
 MAX_FINE = 50_000
 
@@ -47,6 +49,21 @@ class WantedState:
         self.fine_reasons: list[str] = []
         self.vehicle_switch_decay = False
         self.speeding_cooldown = 0.0
+        self._scanner_alert_enabled = False
+
+    def enable_scanner_alert(self, *, restore_remaining=False) -> None:
+        """Use the scanner cooldown for the city alert indicator."""
+        if self._scanner_alert_enabled:
+            return
+        self._scanner_alert_enabled = True
+        if self.level and not (
+            restore_remaining and 0 < self.escape_timer <= SCANNER_DECAY_FRAMES
+        ):
+            self.escape_timer = float(SCANNER_DECAY_FRAMES)
+
+    @property
+    def scanner_alert_enabled(self) -> bool:
+        return self._scanner_alert_enabled
 
     # ------------------------------------------------------------------
     # Helpers
@@ -102,7 +119,8 @@ class WantedState:
     def raise_level(self, amount: int = 1, fine=0, reason: str = "") -> int:
         """Raise the wanted level, optionally issuing a fine for the crime."""
         self.level = min(self.MAX_LEVEL, self.level + max(1, _as_int(amount, 1)))
-        self.escape_timer = max(self.escape_timer, self._timer_for_level(self.level))
+        duration = SCANNER_DECAY_FRAMES if self._scanner_alert_enabled else self._timer_for_level(self.level)
+        self.escape_timer = max(self.escape_timer, duration)
         if fine:
             self.add_fine(fine, reason)
         return self.level
@@ -155,10 +173,28 @@ class WantedState:
         nearby_police: bool = False,
         *,
         visible_police: bool | None = None,
+        scanner_visible: bool | None = None,
     ) -> None:
         self.speeding_cooldown = max(
             0.0, self.speeding_cooldown - max(0.0, frame_scale)
         )
+        if scanner_visible is not None:
+            self.enable_scanner_alert()
+            if not self.level:
+                return
+            if scanner_visible:
+                self.escape_timer = float(SCANNER_DECAY_FRAMES)
+                return
+            remaining = max(0.0, frame_scale)
+            if self.escape_timer <= 0:
+                self.escape_timer = float(SCANNER_DECAY_FRAMES)
+            while self.level and remaining >= self.escape_timer:
+                remaining -= self.escape_timer
+                self.level -= 1
+                self.escape_timer = float(SCANNER_DECAY_FRAMES) if self.level else 0.0
+            if self.level:
+                self.escape_timer -= remaining
+            return
         if visible_police is None:
             visible_police = nearby_police
         if self.level == 0 or visible_police:
