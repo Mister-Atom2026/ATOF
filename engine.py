@@ -9192,7 +9192,6 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
     wanted.enable_scanner_alert(
         restore_remaining=bool(game_save and game_save.get("wanted_scanner_alert"))
     )
-    patrol_drones = _create_patrol_drones(col_mask)
     alert_scanned = False
     # --- Time and lighting ---
     game_time = game_save.get("game_time", 480.0) if game_save else 480.0
@@ -9223,6 +9222,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
     world_bg = assets.world_background
     full_map_img = assets.full_map
     col_mask = assets.collision_mask
+    patrol_drones = _create_patrol_drones(col_mask)
     house_visual = assets.house_visual
     house_collision = assets.house_collision
     house_info = assets.house_info

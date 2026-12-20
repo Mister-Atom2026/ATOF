@@ -9,6 +9,37 @@ import engine
 from wanted_system import SCANNER_DECAY_FRAMES, WantedState
 
 
+@pytest.mark.parametrize("continue_game", [False, True])
+def test_open_world_initializes_patrols_after_loading_collision_mask(monkeypatch, continue_game):
+    mask = clear_map()
+    assets = SimpleNamespace(
+        atom=None, original_nav_map=None, world_background=None,
+        full_map=None, collision_mask=mask,
+    )
+    audio = SimpleNamespace(
+        phone_click=None, engine_channel=None, crash_channel=None,
+        footstep_channel=None, horn_channel=None, car_sounds={}, footsteps={},
+    )
+    monkeypatch.setattr(engine, "load_game_resources", lambda *args: SimpleNamespace(assets=assets, audio=audio))
+    monkeypatch.setattr(engine.traffic, "init_traffic", lambda *args: [])
+    monkeypatch.setattr(engine, "load_game_save", lambda: None)
+    monkeypatch.setattr(engine, "get_phone_settings", lambda: {})
+    monkeypatch.setattr(engine, "configure_game_audio", lambda *args: None)
+    monkeypatch.setattr(engine.traffic, "configure_audio", lambda *args: None)
+    monkeypatch.setattr(engine.WeaponWheel, "new_game", lambda: SimpleNamespace(bind_reload_audio=lambda audio: None))
+
+    class PatrolsInitialized(Exception):
+        pass
+
+    def check_mask(collision_mask):
+        assert collision_mask is mask
+        raise PatrolsInitialized
+
+    monkeypatch.setattr(engine, "_create_patrol_drones", check_mask)
+    with pytest.raises(PatrolsInitialized):
+        engine.run_open_world(pygame.Surface((32, 32)), {}, continue_game=continue_game)
+
+
 def clear_map():
     mask = pygame.Surface((800, 800))
     mask.fill((255, 255, 255))
