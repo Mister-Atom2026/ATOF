@@ -168,6 +168,14 @@ def _has_clear_line_of_sight(start, end, col_mask):
 VISION_ANGLE = 80.0
 VISION_RADIUS = 350.0
 _VISION_HALF_COS = math.cos(math.radians(VISION_ANGLE / 2))
+_VISION_FRAME = 0
+_VISION_FOCUS = None
+
+
+def _begin_vision_frame(focus):
+    global _VISION_FRAME, _VISION_FOCUS
+    _VISION_FRAME += 1
+    _VISION_FOCUS = pygame.Vector2(focus)
 
 
 def _vision_ray_end(start, end, obstacle_mask):
@@ -232,17 +240,41 @@ def vision_cone_contains(unit, position, col_mask):
         return False
     if distance_squared and delta.dot(_sensor_forward(unit)) < math.sqrt(distance_squared) * _VISION_HALF_COS - 1e-9:
         return False
-    return line_of_sight(unit.pos, position, col_mask)
+    position = pygame.Vector2(position)
+    if (_VISION_FOCUS is not None and position.distance_squared_to(_VISION_FOCUS) <= 1
+            and pygame.Vector2(unit.pos).distance_squared_to(_VISION_FOCUS) > 800 ** 2):
+        return False
+    if not _VISION_FRAME or col_mask is None:
+        return line_of_sight(unit.pos, position, col_mask)
+    cached = getattr(unit, "_vision_visibility_cache", None)
+    origin = pygame.Vector2(unit.pos)
+    if (cached is not None and cached[0] is col_mask and _VISION_FRAME - cached[1] < 3
+            and origin.distance_squared_to(cached[2]) <= 16
+            and position.distance_squared_to(cached[3]) <= 16):
+        return cached[4]
+    visible = line_of_sight(origin, position, col_mask)
+    unit._vision_visibility_cache = (col_mask, _VISION_FRAME, origin, position, visible)
+    return visible
 
 
 def _vision_cone_polygon(unit, col_mask):
     """Sample the visible sector, clipping each ray at static walls."""
+    cached = getattr(unit, "_vision_polygon_cache", None)
+    origin = pygame.Vector2(unit.pos)
+    angle = float(unit.angle)
+    if (cached is not None and _VISION_FRAME and cached[0] is col_mask
+            and _VISION_FRAME - cached[1] < 3
+            and origin.distance_squared_to(cached[2]) <= 4
+            and abs((angle - cached[3] + 180) % 360 - 180) <= 1):
+        return cached[4]
     obstacles = traffic._world_obstacle_mask(col_mask) if col_mask is not None else None
     forward = _sensor_forward(unit)
     points = [pygame.Vector2(unit.pos)]
     for index in range(41):
         direction = forward.rotate(-VISION_ANGLE / 2 + VISION_ANGLE * index / 40)
         points.append(_vision_ray_end(unit.pos, unit.pos + direction * VISION_RADIUS, obstacles))
+    if _VISION_FRAME:
+        unit._vision_polygon_cache = (col_mask, _VISION_FRAME, origin, angle, points)
     return points
 
 
@@ -1469,7 +1501,7 @@ def _uwst_sensors(cars):
                         if officer.is_alive))
 
 
-def _update_uwst_patrols(cars, wanted, target, col_mask, frame_scale):
+def _update_uwst_patrols(cars, wanted, target, col_mask, frame_scale, officers=None):
     """Maintain the city's active patrols and their deployed units."""
     level = max(0, min(7, wanted.level))
     patrols = [car for car in cars if getattr(car, "is_uwst", False)]
@@ -1509,8 +1541,10 @@ def _update_uwst_patrols(cars, wanted, target, col_mask, frame_scale):
         car.fine_response = False
         car.state = "chasing"
         car.siren_active = True
-        car.deployment_stopped = bool(level >= 2 and car.deployed_officers)
-        if level >= 2 and not car.deployed_officers and car.pos.distance_to(car.last_known_pos) <= 260:
+        close_to_target = min(car.pos.distance_to(car.last_known_pos),
+                              car.pos.distance_to(target.pos)) <= 260
+        car.deployment_stopped = bool(level >= 2 and (car.deployed_officers or close_to_target))
+        if level >= 2 and not car.deployed_officers and close_to_target:
             forward = traffic._forward(car.angle)
             side = pygame.Vector2(-forward.y, forward.x)
             spots = []
@@ -1531,10 +1565,13 @@ def _update_uwst_patrols(cars, wanted, target, col_mask, frame_scale):
                 car.deployment_stopped = True
                 for officer in car.deployed_officers:
                     officer.angle = (car.angle + 180) % 360
+                    if officers is not None:
+                        officer.activate_combat()
+                        officers.append(officer)
         if car.deployment_stopped:
             car.current_speed = car.speed = 0.0
             car.motion_velocity.update(0, 0)
-        for officer in getattr(car, "deployed_officers", ()):
+        for officer in (() if officers is not None else getattr(car, "deployed_officers", ())):
             if not officer.is_alive:
                 continue
             dt = max(0, frame_scale) / 60
@@ -3126,6 +3163,19 @@ class Projectile:
         )
 
 
+PLAYER_PROJECTILE_SPEED = 26.0
+
+
+@lru_cache(maxsize=1)
+def _player_projectile_texture():
+    if not (_ASSET_ROOT / "weapons/308win.png").exists():
+        return None
+    raw = load_image("weapons/308win.png", alpha=True)
+    return pygame.transform.smoothscale(
+        raw, (max(1, raw.get_width() // 4), max(1, raw.get_height() // 4))
+    )
+
+
 def create_projectile(
     start,
     target,
@@ -3138,6 +3188,9 @@ def create_projectile(
     direction = pygame.Vector2(target) - pygame.Vector2(start)
     if direction.length_squared() == 0:
         return None
+    if owner == "police":
+        speed = PLAYER_PROJECTILE_SPEED
+        texture = _player_projectile_texture()
     return Projectile(
         pygame.Vector2(start),
         direction.normalize() * speed,
@@ -3284,7 +3337,7 @@ class WeaponWheel:
             "reserve_max": 49,
             "spread_count": 1,
             "spread_angles": (0,),
-            "projectile_speed": 26.0,
+            "projectile_speed": PLAYER_PROJECTILE_SPEED,
             "range": 900.0,
             "handedness": "one_handed",
             "noise_radius": 700.0,
@@ -3531,17 +3584,7 @@ class WeaponWheel:
                     ),
                 )
                 self.weapon_textures[weapon] = texture
-        self.projectile_texture = None
-        projectile_path = _ASSET_ROOT / "weapons/308win.png"
-        if projectile_path.exists():
-            raw_projectile = load_image("weapons/308win.png", alpha=True)
-            self.projectile_texture = pygame.transform.smoothscale(
-                raw_projectile,
-                (
-                    max(1, raw_projectile.get_width() // 4),
-                    max(1, raw_projectile.get_height() // 4),
-                ),
-            )
+        self.projectile_texture = _player_projectile_texture()
 
         self._sync_selected_counts()
 
@@ -4516,7 +4559,7 @@ class HostileOfficer:
     WEAPON_FIRE_DELAY = 1.0
     WEAPON_MAG_SIZE = 7
     WEAPON_RELOAD_TIME = 1.55
-    WEAPON_PROJECTILE_SPEED = 26.0
+    WEAPON_PROJECTILE_SPEED = PLAYER_PROJECTILE_SPEED
     WEAPON_RANGE = 900.0
     WEAPON_NOISE_RADIUS = 700.0
     
@@ -11011,6 +11054,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             except Exception:
                 _log.debug("story objective GPS sync failed", exc_info=True)
 
+        _begin_vision_frame((car if in_car else atom).pos)
         frame_count += frame_scale
         if frame_count >= 60:
             traffic.analyze_traffic_jams(npc_cars)
@@ -11534,7 +11578,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
 
             # Update all traffic and pass the collision mask.
             # 1. Update traffic and police.
-            _update_uwst_patrols(npc_cars, wanted, target, col_mask, frame_scale)
+            _update_uwst_patrols(npc_cars, wanted, target, col_mask, frame_scale, hostile_officers)
             for drone in patrol_drones:
                 drone.update(frame_scale)
             for npc in npc_cars:
@@ -11852,7 +11896,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                 for npc in npc_cars:
                     npc.draw(screen, off_x, off_y)
                 for unit in _uwst_sensors(npc_cars):
-                    if isinstance(unit, HostileOfficer):
+                    if isinstance(unit, HostileOfficer) and unit not in hostile_officers:
                         unit.draw(screen, off_x, off_y)
                 for driver in fleeing_drivers:
                     driver.draw(screen, off_x, off_y)
