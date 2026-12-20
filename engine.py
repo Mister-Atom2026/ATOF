@@ -976,6 +976,7 @@ class CompanionAI:
         self.pos = pygame.Vector2(position if position is not None else (0, 0))
         self.in_car = False
         self._prev_in_car = False
+        self._scene = "CITY"
         self.speed = float(speed)
         self.follow_distance = float(follow_distance)
         self.side_offset = float(side_offset)
@@ -1021,6 +1022,31 @@ class CompanionAI:
             self.image = self.original_image
         except (pygame.error, OSError):
             pass
+
+    def change_scene(self, scene, player_pos, col_mask):
+        """Move the companion to a walkable position beside the player on a scene change."""
+        if scene == self._scene:
+            return
+        origin = pygame.Vector2(player_pos)
+        offsets = (
+            pygame.Vector2(32, 0), pygame.Vector2(-32, 0),
+            pygame.Vector2(0, 32), pygame.Vector2(0, -32),
+            pygame.Vector2(20, 20), pygame.Vector2(-20, 20),
+            pygame.Vector2(20, -20), pygame.Vector2(-20, -20),
+            pygame.Vector2(),
+        )
+        destination = next(
+            (origin + offset for offset in offsets
+             if _actor_can_stand(origin + offset, col_mask, ())), origin
+        )
+        self.pos.update(destination)
+        self.velocity.update(0, 0)
+        self._clear_trail()
+        self.in_car = self._prev_in_car = self._player_entered_car = False
+        self._target_car = None
+        self._state = self._prev_state = self.STATE_IDLE
+        self._is_waiting_for_player = self._gps_override_active = False
+        self._scene = scene
 
     def _can_stand_at(self, pos, col_mask, vehicles) -> bool:
         return _actor_can_stand(pos, col_mask, vehicles)
@@ -1382,7 +1408,7 @@ class CompanionAI:
             # Actual projectile creation is handled by the mission/caller
             # This just tracks that we're ready to fire
 
-    def draw(self, screen, offset_x: float, offset_y: float) -> None:
+    def draw(self, screen, offset_x: float, offset_y: float, zoom=1.0) -> None:
         """Draw companion sprite with rotation."""
         if self.in_car:
             return  # Not visible when in car
@@ -1390,9 +1416,17 @@ class CompanionAI:
         center = (round(self.pos.x + offset_x), round(self.pos.y + offset_y))
         
         if self.image is not None and self.original_image is not None:
-            draw_atom_character(
-                screen, center[0], center[1], self.original_image, self.render_angle
-            )
+            if zoom == 1.0:
+                draw_atom_character(
+                    screen, center[0], center[1], self.original_image, self.render_angle
+                )
+            else:
+                rotated = pygame.transform.rotate(self.original_image, -self.render_angle)
+                scaled = pygame.transform.smoothscale(
+                    rotated, (max(1, round(rotated.get_width() * zoom)),
+                              max(1, round(rotated.get_height() * zoom)))
+                )
+                screen.blit(scaled, scaled.get_rect(center=center))
         else:
             # Fallback when the sprite failed to load (non-orange marker)
             pygame.draw.circle(screen, (120, 190, 255), center, self.COLLISION_RADIUS)
@@ -8170,9 +8204,14 @@ def draw_interior_scene(screen, visual, actor, zoom=INTERIOR_CAMERA_ZOOM):
     )
 
 
-def draw_house_scene(screen, house_visual, house_info, atom_h, small_font, t):
+def draw_house_scene(screen, house_visual, house_info, atom_h, small_font, t, companion=None):
     """Draw the house interior focused closely on Atom."""
     draw_interior_scene(screen, house_visual, atom_h)
+    if companion is not None:
+        zoom = INTERIOR_CAMERA_ZOOM
+        cam_x, cam_y, _ = interior_camera(atom_h.pos, house_visual.get_size(), screen.get_size(), zoom)
+        companion.draw(screen, companion.pos.x * (zoom - 1) - cam_x,
+                       companion.pos.y * (zoom - 1) - cam_y, zoom=zoom)
 
 
 def _safe_car_exit_position(atom, car, col_mask=None, other_cars=()):
@@ -9427,6 +9466,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         language_provider=lambda: SUPPORTED_LANGUAGES[settings.get("lang_idx", 1)],
     )
 
+    night_delivery.companion_enabled = not tutorial_mode
     last_mission_stage = night_delivery.stage
 
     def active_mission_markers():
@@ -11778,6 +11818,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             handle_surface_footsteps(keys, in_car, game_state, atom.pos, col_mask, step_sounds, foot_chan)
             handle_car_audio(car, in_car, car_sfx, engine_chan, crash_chan)
             update_combat(frame_scale)
+            if night_delivery.companion_active:
+                night_delivery.companion.change_scene("CITY", atom.pos if not in_car else car.pos, col_mask)
             night_delivery.update(
                 frame_scale,
                 atom=atom,
@@ -11843,6 +11885,11 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         elif game_state == "HOUSE" and not scene_transition.active:
             if not fridge_menu_open:
                 atom_h.update(keys, house_collision, frame_scale)
+                if night_delivery.companion_active:
+                    companion = night_delivery.companion
+                    companion.change_scene("HOUSE", atom_h.pos, house_collision)
+                    companion.update(frame_scale / 60.0, atom_h, None, False,
+                                     night_delivery.navigator, house_collision)
                 if "nightstand" not in collected_treasures:
                     if atom_h.pos.distance_to(pygame.Vector2(206, 199)) < 40:
                         money += 200
@@ -12161,7 +12208,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         elif game_state == "HOUSE":
             def draw_house_background():
                 draw_house_scene(
-                    screen, house_visual, house_info, atom_h, small_font, t
+                    screen, house_visual, house_info, atom_h, small_font, t,
+                    companion=night_delivery.companion if night_delivery.companion_active else None,
                 )
                 if "uzi" not in weapons.weapon_pickups:
                     cam_x, cam_y, _scaled = interior_camera(

@@ -1,0 +1,52 @@
+from types import SimpleNamespace
+
+import pygame
+
+import constants
+import engine
+
+
+def house_mask():
+    return pygame.transform.scale(pygame.image.load("ch_home/hkm.png"), (750, 300))
+
+
+def test_companion_enters_house_follows_and_returns_to_city():
+    mask = house_mask()
+    companion = engine.CompanionAI(constants.HOUSE_CITY_ENTRY_POS)
+    player = SimpleNamespace(pos=pygame.Vector2(constants.HOUSE_ENTRY_SPOT))
+    companion.change_scene("HOUSE", player.pos, mask)
+    assert companion._scene == "HOUSE"
+    assert companion.pos.distance_to(player.pos) <= 33
+    assert engine._actor_can_stand(companion.pos, mask, ())
+    start = companion.pos.copy()
+    navigator = engine.WorldNavigator()
+    for frame in range(160):
+        player.pos.update(300, min(210, 48 + frame * 1.2))
+        companion.update(1 / 60, player, None, False, navigator, mask)
+    assert companion.pos.distance_to(start) > 20
+    saved = companion.pos.copy()
+    companion.change_scene("HOUSE", player.pos, mask)
+    assert companion.pos == saved
+
+    city = pygame.Surface((100, 100))
+    city.fill("white")
+    companion.change_scene("CITY", (50, 50), city)
+    assert companion._scene == "CITY"
+    assert companion.pos.distance_to(pygame.Vector2(50, 50)) <= 33
+    assert not companion._player_trail
+    assert not companion.in_car
+
+
+def test_house_draws_companion_in_same_camera_space():
+    visual = pygame.Surface((750, 300))
+    screen = pygame.Surface((800, 600))
+    player = engine.HousePlayer(300, 48)
+    companion = engine.CompanionAI((320, 75))
+    sprite = pygame.Surface((16, 16), pygame.SRCALPHA)
+    sprite.fill((255, 0, 255, 255))
+    companion.image = companion.original_image = sprite
+    engine.draw_house_scene(screen, visual, None, player, None, {}, companion)
+    cam_x, cam_y, _ = engine.interior_camera(player.pos, visual.get_size(), screen.get_size())
+    point = (round(companion.pos.x * engine.INTERIOR_CAMERA_ZOOM - cam_x),
+             round(companion.pos.y * engine.INTERIOR_CAMERA_ZOOM - cam_y))
+    assert screen.get_at(point)[:3] == (255, 0, 255)

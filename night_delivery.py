@@ -131,6 +131,7 @@ class NightDeliveryMission:
         self.bandit_weapon_texture = bandit_weapon_texture
         self.bandit_projectile_texture = bandit_projectile_texture
         self.done = bool(done)
+        self.companion_enabled = True
         self.stage = int(stage)
         if self.done:
             self.stage = self.STAGE_DONE
@@ -172,6 +173,10 @@ class NightDeliveryMission:
         """Reusable engine companion brain, seeded at Copper's start point."""
         # Always use the injected companion; never create a duplicate.
         return self._companion
+
+    @property
+    def companion_active(self) -> bool:
+        return self.companion_enabled and self.stage != self.STAGE_NOT_STARTED
 
     @property
     def copper_pos(self) -> pygame.Vector2:
@@ -321,7 +326,11 @@ class NightDeliveryMission:
         shot_sound=None,
         npc_cars=None,
     ) -> None:
-        if self.done or self.dialogue is not None:
+        if self.dialogue is not None:
+            return
+        if self.done:
+            if self.companion_active:
+                self._update_copper_ai(dt / 60.0, atom, car, in_car, col_mask, npc_cars, ())
             return
         player_pos = car.pos if in_car else atom.pos
         npc_cars = npc_cars or []
@@ -725,7 +734,7 @@ class NightDeliveryMission:
 
     def draw_world(self, screen: pygame.Surface, offset_x: float, offset_y: float) -> None:
         """Малює Міді біля дому, бандитів та маркери у світові координатах."""
-        if self.done:
+        if self.done and not self.companion_active:
             return
         if not self.copper_in_car:
             center = (
@@ -740,6 +749,8 @@ class NightDeliveryMission:
             render_angle = getattr(self.companion, "render_angle", 0.0)
             rotated = pygame.transform.rotate(sprite, -render_angle)
             screen.blit(rotated, rotated.get_rect(center=center))
+        if self.done:
+            return
         for bandit in self.bandits:
             if getattr(bandit, "is_alive", False):
                 bandit.draw(screen, offset_x, offset_y)
