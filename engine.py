@@ -1048,7 +1048,7 @@ class CompanionAI:
         self._interior_sprite_source = None
         self._interior_sprite = None
         try:
-            raw = load_image("characters/copper.png", alpha=True)
+            raw = load_image("characters/copper_companion.png", alpha=True)
             self.original_image = pygame.transform.scale(raw, (self.SPRITE_SIZE, self.SPRITE_SIZE))
             self.image = self.original_image
         except (pygame.error, OSError):
@@ -9498,7 +9498,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
     if not isinstance(saved_night_delivery, dict):
         saved_night_delivery = {}
     copper_sprite = pygame.transform.scale(
-        load_image("characters/copper.png", alpha=True), (16, 16)
+        load_image("characters/copper_companion.png", alpha=True), (16, 16)
     )
     night_delivery = _night_delivery.NightDeliveryMission(
         copper_sprite=copper_sprite,
