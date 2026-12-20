@@ -1474,7 +1474,8 @@ def _update_uwst_patrols(cars, wanted, target, col_mask, frame_scale):
     level = max(0, min(7, wanted.level))
     patrols = [car for car in cars if getattr(car, "is_uwst", False)]
     for car in patrols[:]:
-        if not car.is_alive or len(patrols) > level:
+        if (not car.is_alive or len(patrols) > level
+                or (col_mask is not None and car.pos.distance_squared_to(target.pos) > 2200 ** 2)):
             cars.remove(car)
             patrols.remove(car)
     if level and wanted.last_known_pos is None:
@@ -1484,6 +1485,9 @@ def _update_uwst_patrols(cars, wanted, target, col_mask, frame_scale):
                        abs(pygame.Vector2(traffic.TRAFFIC_NODES[node]["pos"]).distance_to(target.pos) - 650))
         car = None
         for node in nodes:
+            if (col_mask is not None and
+                    pygame.Vector2(traffic.TRAFFIC_NODES[node]["pos"]).distance_squared_to(target.pos) > 1700 ** 2):
+                continue
             candidate = traffic.PoliceTrafficCar(node, max((c.id for c in cars), default=0) + 1)
             if traffic.can_spawn_traffic_car(candidate, cars, (target.pos,), col_mask):
                 car = candidate
