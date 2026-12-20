@@ -378,7 +378,7 @@ class NightDeliveryMission:
                 
                 # Update bandit with full physics and combat AI
                 bandit.update(
-                    dt / 60.0,
+                    dt_or_frame_scale=dt / 60.0,
                     target_position=player_pos,
                     col_mask=col_mask,
                     pursue=True,

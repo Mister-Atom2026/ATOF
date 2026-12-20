@@ -50,6 +50,7 @@ class WantedState:
         self.vehicle_switch_decay = False
         self.speeding_cooldown = 0.0
         self._scanner_alert_enabled = False
+        self.last_known_pos = None
 
     @property
     def alert_level(self):
@@ -218,6 +219,7 @@ class WantedState:
     def clear(self) -> None:
         """Fully reset wanted level, timer and fines (e.g. after being busted)."""
         self.level = 0
+        self.last_known_pos = None
         self.escape_timer = 0.0
         self.fines = 0
         self.fine_reasons.clear()

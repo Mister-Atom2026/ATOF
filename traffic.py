@@ -1526,7 +1526,7 @@ def respond_to_horn(cars, position, radius=500, pause_frames=45):
         car.horn_pause_timer = max(car.horn_pause_timer, pause_frames)
 
 
-def init_traffic(count, police_chance=0.11):
+def init_traffic(count, police_chance=0):
     """Create normal traffic and cops at game start, including outside training mode."""
     if count <= 0:
         return []
@@ -1536,9 +1536,8 @@ def init_traffic(count, police_chance=0.11):
         starts.append(random.choice(node_ids))
 
     chance = min(0.13, max(0.10, police_chance))
-    police_count = max(
-        1,
-        min(count, round(count * random.uniform(chance - 0.02, chance + 0.02))),
+    police_count = 0 if police_chance <= 0 else max(
+        1, min(count, round(count * random.uniform(chance - 0.02, chance + 0.02)))
     )
     police_indices = set(random.sample(range(count), police_count))
 

@@ -219,6 +219,8 @@ def line_of_sight(start, end, col_mask):
 
 def _sensor_forward(unit):
     # Traffic and patrol drones share the angle convention used by traffic._forward.
+    if isinstance(unit, HostileOfficer):
+        return pygame.Vector2(1, 0).rotate(float(unit.angle))
     return traffic._forward(float(unit.angle))
 
 
@@ -1220,6 +1222,7 @@ class CompanionAI:
         
         # Execute state behavior
         if self._state == self.STATE_IDLE:
+            self.velocity.update(0, 0)
             # Wait at garage/start position - don't follow, don't record trail
             # Face player direction if they're nearby
             if dist_to_player > 1.0:
@@ -1231,6 +1234,7 @@ class CompanionAI:
             return
         
         elif self._state == self.STATE_WAIT_FAR:
+            self.velocity.update(0, 0)
             # Stop and wait, face player
             if dist_to_player > 1.0:
                 to_player = (player_pos - self.pos).normalize()
@@ -1293,12 +1297,9 @@ class CompanionAI:
             if distance < 1e-6:
                 self.velocity.update(0, 0)
                 return
-            speed = min(self.speed, math.sqrt(2 * 480.0 * distance))
+            speed = self.speed
             self.velocity = _actor_velocity_step(self.velocity, delta, speed, dt)
             step = self.velocity * dt
-            max_step = min(8.0, distance)
-            if step.length() > max_step:
-                step.scale_to_length(max_step)
             self.pos.update(self._slide_move(self.pos + step, col_mask, vehicles))
             if step.length_squared() > 1e-8:
                 target_angle = math.degrees(math.atan2(step.y, step.x))
@@ -1446,6 +1447,80 @@ def _despawn_stalled_traffic(
     if despawned:
         npc_cars[:] = [npc for npc in npc_cars if npc not in despawned]
     return len(despawned)
+
+
+def _uwst_sensors(cars):
+    patrols = [car for car in cars if getattr(car, "is_uwst", False)
+               and getattr(car, "is_alive", True)]
+    return (*patrols, *(officer for car in patrols
+                        for officer in getattr(car, "deployed_officers", ())
+                        if officer.is_alive))
+
+
+def _update_uwst_patrols(cars, wanted, target, col_mask, frame_scale):
+    """Maintain the city's active patrols and their deployed units."""
+    level = max(0, min(7, wanted.level))
+    patrols = [car for car in cars if getattr(car, "is_uwst", False)]
+    for car in patrols[:]:
+        if not car.is_alive or len(patrols) > level:
+            cars.remove(car)
+            patrols.remove(car)
+    if level and wanted.last_known_pos is None:
+        wanted.last_known_pos = pygame.Vector2(target.pos)
+    while len(patrols) < level:
+        nodes = sorted(traffic.TRAFFIC_NODES, key=lambda node:
+                       abs(pygame.Vector2(traffic.TRAFFIC_NODES[node]["pos"]).distance_to(target.pos) - 650))
+        node = next((node for node in nodes if not
+                     _vehicle_preservation.is_spawn_crowded(
+                         pygame.Vector2(traffic.TRAFFIC_NODES[node]["pos"]), cars)), None)
+        if node is None:
+            break
+        car = traffic.PoliceTrafficCar(node, max((c.id for c in cars), default=0) + 1)
+        car.is_uwst = True
+        car.deployed_officers = []
+        cars.append(car)
+        patrols.append(car)
+    for car in patrols:
+        visible = vision_cone_contains(car, target.pos, col_mask)
+        car.has_visual_contact = visible
+        car.last_known_pos = (pygame.Vector2(target.pos) if visible
+                              else pygame.Vector2(wanted.last_known_pos))
+        car.target_car = target
+        car.player_target = True
+        car.fine_response = False
+        car.state = "chasing"
+        car.siren_active = True
+        if level >= 2 and not car.deployed_officers and car.pos.distance_to(car.last_known_pos) < 110:
+            spots = []
+            for radius in (55, 75, 95, 120):
+                for angle in range(0, 360, 30):
+                    pos = car.pos + pygame.Vector2(radius, 0).rotate(angle)
+                    if (_actor_can_stand(pos, col_mask, cars)
+                            and all(_actor_can_stand(pos + pygame.Vector2(5, 0).rotate(a),
+                                                     col_mask, cars) for a in range(0, 360, 45))
+                            and all(pos.distance_to(p) >= 20 for p in spots)):
+                        spots.append(pos)
+                    if len(spots) == 2:
+                        break
+                if len(spots) == 2:
+                    break
+            if len(spots) == 2:
+                car.deployed_officers = [HostileOfficer(pos) for pos in spots]
+                for officer in car.deployed_officers:
+                    officer.angle = (car.angle + 180) % 360
+        for officer in getattr(car, "deployed_officers", ()):
+            if not officer.is_alive:
+                continue
+            dt = max(0, frame_scale) / 60
+            delta = car.last_known_pos - officer.pos
+            velocity = getattr(officer, "_patrol_velocity", pygame.Vector2())
+            direction = delta if delta.length() > 25 else pygame.Vector2()
+            officer._patrol_velocity = _actor_velocity_step(velocity, direction, 170, dt)
+            officer.pos = _actor_slide(officer.pos, officer.pos + officer._patrol_velocity * dt,
+                                       col_mask, cars)
+            if direction.length_squared():
+                officer.angle = _actor_turn(officer.angle,
+                    math.degrees(math.atan2(direction.y, direction.x)), dt)
 
 
 def _assign_police_pursuit(
@@ -9137,7 +9212,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
     world_bg = assets.world_background
     full_map_img = assets.full_map
     col_mask = assets.collision_mask
-    patrol_drones = _create_patrol_drones(col_mask)
+    patrol_drones = []
     house_visual = assets.house_visual
     house_collision = assets.house_collision
     house_info = assets.house_info
@@ -9818,11 +9893,13 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
     def update_combat(frame_scale):
         nonlocal alert_scanned
         target_position = (car if in_car else atom).pos
-        patrols = (*patrol_drones, *(npc for npc in npc_cars if getattr(npc, "is_police", False)))
+        patrols = _uwst_sensors(npc_cars)
         alert_scanned = any(
             getattr(unit, "is_alive", True) and vision_cone_contains(unit, target_position, col_mask)
             for unit in patrols
         )
+        if alert_scanned:
+            wanted.last_known_pos = pygame.Vector2(target_position)
         update_combat_system(frame_scale, fleeing_drivers, hostile_officers, npc_cars,
                                     projectiles, atom, car, in_car, col_mask, wanted,
                                     honor_and_respect,
@@ -11421,20 +11498,11 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             target = car if in_car else atom
             traffic_obstacles = collision_obstacles(npc_cars, parked_cars, car)
             pedestrian_vehicles = [*traffic_obstacles, car]
-            _maintain_ambient_pedestrians(
-                ambient_pedestrians, target.pos, col_mask
-            )
-            for pedestrian in ambient_pedestrians:
-                pedestrian.update(
-                    col_mask, frame_scale, pedestrian_vehicles
-                )
+            ambient_pedestrians.clear()
 
             # Update all traffic and pass the collision mask.
             # 1. Update traffic and police.
-            _assign_police_pursuit(
-                npc_cars, target, wanted.level, wanted.fines,
-                col_mask=col_mask, frame_scale=frame_scale, use_vision_cones=True,
-            )
+            _update_uwst_patrols(npc_cars, wanted, target, col_mask, frame_scale)
             for drone in patrol_drones:
                 drone.update(frame_scale)
             for npc in npc_cars:
@@ -11462,7 +11530,9 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                 # dead NPC in one sweep makes neighbouring cars pop out of
                 # existence together with their sprites and collision masks.
                 npc_cars[:] = _vehicle_preservation.alive_or_fading(npc_cars)
-                missing_npcs = _constants.NPC_TRAFFIC_LIMIT - len(npc_cars)
+                missing_npcs = _constants.NPC_TRAFFIC_LIMIT - sum(
+                    not getattr(npc, "is_police", False) for npc in npc_cars
+                )
                 if missing_npcs > 0:
                     # Never drop a fresh car on top of one that is already
                     # there - overlapping spawns read as cars "vanishing".
@@ -11747,8 +11817,9 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                 draw_car_smoke(screen, car, off_x, off_y)
                 for npc in npc_cars:
                     npc.draw(screen, off_x, off_y)
-                for drone in patrol_drones:
-                    drone.draw(screen, off_x, off_y)
+                for unit in _uwst_sensors(npc_cars):
+                    if isinstance(unit, HostileOfficer):
+                        unit.draw(screen, off_x, off_y)
                 for driver in fleeing_drivers:
                     driver.draw(screen, off_x, off_y)
                 for pedestrian in ambient_pedestrians:
@@ -11828,7 +11899,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     hunger=survival.hunger,
                     health=atom.health,
                     mission_markers=active_mission_markers(),
-                    patrols=(*patrol_drones, *(npc for npc in npc_cars if getattr(npc, "is_police", False))),
+                    patrols=_uwst_sensors(npc_cars),
                     collision_mask=col_mask,
                 )
                 
