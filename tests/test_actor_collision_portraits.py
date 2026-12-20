@@ -48,6 +48,29 @@ def test_portraits_keep_proportions_and_share_baseline():
         assert max(fitted.width, fitted.height) in range(111, 114)
 
 
+def test_all_portraits_clean_monochrome_and_no_transparent_rgb():
+    pygame.display.init()
+    if pygame.display.get_surface() is None:
+        pygame.display.set_mode((1, 1))
+
+    for character in ("atom", "copper", "cesium", "platinum"):
+        for emotion in night_delivery.EMOTION_INDEX:
+            path = night_delivery.portrait_path(character, emotion)
+            surf = pygame.image.load(path)
+            w, h = surf.get_size()
+            assert (w, h) == (128, 128), path
+            raw = pygame.image.tobytes(surf.convert_alpha(), "RGBA")
+            for i in range(0, len(raw), 4):
+                r, g, b, a = raw[i], raw[i + 1], raw[i + 2], raw[i + 3]
+                if a == 0:
+                    assert r == 0 and g == 0 and b == 0, f"dirty transparent RGB in {path}"
+                else:
+                    assert r == g == b, f"chroma noise in {path}: {(r, g, b)}"
+    # Ensure stray far-left artifact was removed from platinum_07_surprised.png
+    pt_surprised = pygame.image.load(night_delivery.portrait_path("platinum", "surprised"))
+    assert pt_surprised.get_bounding_rect(min_alpha=32).left >= 14
+
+
 def test_interior_draw_order_follows_world_y():
     class Actor:
         in_car = False
