@@ -739,12 +739,20 @@ def _traffic_sensors(car, obstacles, col_mask):
         and getattr(other, "pos", None) is not None
         and (pygame.Vector2(other.pos) - origin).length_squared() <= 250 ** 2
     ]
+    cached = getattr(car, "_wall_sensor_cache", None)
+    if (cached is None or cached[0] is not col_mask or cached[1] >= 3
+            or cached[2].distance_squared_to(origin) > 36
+            or abs((car.angle - cached[3] + 180) % 360 - 180) > 2):
+        wall_distances = tuple(_probe_sensor_wall(car, car.angle + offset, maximum, col_mask)
+                               for offset, maximum in SENSOR_LAYOUT)
+        cached = (col_mask, 0, origin, car.angle, wall_distances)
+    car._wall_sensor_cache = (cached[0], cached[1] + 1, *cached[2:])
     results = []
-    for angle_offset, maximum in SENSOR_LAYOUT:
+    for index, (angle_offset, maximum) in enumerate(SENSOR_LAYOUT):
         angle = car.angle + angle_offset
         direction = _forward(angle)
         side = pygame.Vector2(-direction.y, direction.x)
-        distance = _probe_sensor_wall(car, angle, maximum, col_mask)
+        distance = cached[4][index]
         for other in obstacles or ():
             if other is car or not getattr(other, "is_alive", True):
                 continue
