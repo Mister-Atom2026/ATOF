@@ -85,8 +85,8 @@ def register_story_runtime(runtime: Any) -> None:
                 providers.append(provider)
 
 
-def run(screen, settings, *, continue_game=True):
+def run(screen, settings, *, continue_game=True, save_data=None):
     """Start the open-world session through the engine-owned runtime."""
     from engine import run_open_world
 
-    return run_open_world(screen, settings, continue_game=continue_game)
+    return run_open_world(screen, settings, continue_game=continue_game, save_data=save_data)

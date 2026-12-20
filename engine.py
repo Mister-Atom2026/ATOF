@@ -3012,6 +3012,13 @@ def is_at_sleep_spot(game_state, position) -> bool:
     )
 
 
+def place_player_at_bed(house_player):
+    from save_system import BED_SPAWN
+
+    house_player.pos.update(BED_SPAWN)
+    return "HOUSE"
+
+
 def configure_game_audio(settings, audio: GameAudio) -> None:
     """Apply saved audio levels to the game's sound effects."""
     configure_audio(settings)
@@ -4625,7 +4632,7 @@ class HostileOfficer:
     GUARD_TO_COMBAT_PLAYER_DIST = 420.0  # player distance to trigger combat
     GUARD_TO_COMBAT_SOUND_DIST = 550.0   # gunshot sound distance to trigger combat
     COMBAT_MIN_DIST = 140.0              # minimum combat distance
-    COMBAT_MAX_DIST = 230.0              # maximum combat distance
+    COMBAT_MAX_DIST = 220.0              # maximum combat distance
     COMBAT_PREFERRED_DIST = 180.0        # preferred combat distance
     
     # Shooting constraints (no aimbot)
@@ -4871,9 +4878,7 @@ class HostileOfficer:
         if self.ai_state == "combat":
             if dist > self.max_distance:
                 self.combat_state = "approach"
-            elif dist < self.min_distance:
-                self.combat_state = "retreat"
-            elif self.combat_state == "approach" and dist <= self.preferred_distance:
+            elif self.combat_state != "strafe":
                 self.combat_state = "strafe"
                 self.strafe_direction = 1 if random.random() < 0.5 else -1
         
@@ -4884,9 +4889,6 @@ class HostileOfficer:
         if self.ai_state == "combat":
             if self.combat_state == "approach":
                 move_dir = to_target.normalize()
-            elif self.combat_state == "retreat":
-                move_dir = -to_target.normalize()
-                desired_speed = self.BASE_SPEED * self.SPRINT_MULTIPLIER
             elif self.combat_state == "strafe":
                 # Strafe perpendicular to target
                 strafe = pygame.Vector2(-to_target.y, to_target.x).normalize()
@@ -6734,88 +6736,149 @@ def selection_menu(screen, title, options, font, small_font, back_label, setting
         clock.tick(FPS)
 
 
-def save_slot_menu(screen, font, small_font, settings, trans_dict, languages, game_state, controls=None, fade_in=False):
-    """Show save slot selection menu with 5 slots."""
-    from settings_manager import get_all_save_slots, save_to_slot
-    
+def _save_menu_layout(screen_size):
+    """Fit the save panel and its five rows to the display."""
+    width, height = screen_size
+    panel = pygame.Rect(0, 0, min(760, width - 24), min(430, height - 24))
+    panel.center = (width // 2, height // 2)
+    row_height = min(52, max(24, (panel.height - 140) // 5))
+    rows = [
+        pygame.Rect(panel.x + 16, panel.y + 64 + i * row_height,
+                    panel.width - 32, row_height - 2)
+        for i in range(5)
+    ]
+    return panel, rows
+
+
+def _fit_save_text(font, value, width):
+    value = str(value)
+    if font.size(value)[0] <= width:
+        return value
+    while value and font.size(value + "…")[0] > width:
+        value = value[:-1]
+    return value + "…" if value else ""
+
+
+def save_slot_menu(screen, font, small_font, settings=None, trans_dict=None,
+                   languages=None, game_state=None, controls=None, fade_in=False,
+                   *, load_mode=False):
+    """Select a manual save or load an existing save. Autosave is read-only."""
+    import save_system
+
     pygame.mouse.set_visible(True)
-    sel = 0
+    selected = 0 if load_mode else 1
+    confirmation = None
     clock = pygame.time.Clock()
-    last_hovered = None
-    needs_fade_in = fade_in
-    
+    background = screen.copy()
+    title_font = _cached_ui_font(None, 30, bold=True)
+    body_font = _cached_ui_font(None, 21, weight="semibold")
+    detail_font = _cached_ui_font(None, 16)
     while True:
-        t = trans_dict[languages[settings['lang_idx']]]
-        slots = get_all_save_slots()
-        
-        slot_labels = []
-        for slot in slots:
-            if slot.get("empty"):
-                slot_labels.append(f"Slot {slot['index'] + 1}: Empty")
-            else:
-                time_str = f"{int(slot['game_time'] // 60):02d}:{int(slot['game_time'] % 60):02d}"
-                slot_labels.append(f"Slot {slot['index'] + 1}: {slot['money']} ₭ | {time_str} | {slot['game_state']}")
-        
-        slot_labels.append("Back")
-        
-        screen.fill((0, 0, 0))
-        m_pos = pygame.mouse.get_pos()
-        rects = [pygame.Rect(50, 150 + i * 70, 700, 60) for i in range(len(slot_labels))]
-        
-        title = load_display_font(36).render("Select Save Slot", True, (212, 91, 18))
-        screen.blit(title, (50, 80))
-        
+        slots = save_system.list_slots()
+        panel, rows = _save_menu_layout(screen.get_size())
         for event in pygame.event.get():
             if controls is not None:
                 controls.process_event(event)
             if event.type == pygame.QUIT:
                 return "EXIT"
             if event.type == pygame.KEYDOWN:
+                if confirmation:
+                    if event.key == pygame.K_ESCAPE:
+                        confirmation = None
+                    elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                        action, slot = confirmation
+                        if action == "delete":
+                            save_system.delete_manual(slot)
+                            slots[slot] = save_system.slot_info(slot)
+                            confirmation = None
+                        else:
+                            return slot
+                    continue
                 if event.key == pygame.K_ESCAPE:
-                    play_menu_sound("click")
                     return "BACK"
-                if event.key == pygame.K_UP:
-                    sel = (sel - 1) % len(slot_labels)
-                    play_menu_sound("hover")
-                if event.key == pygame.K_DOWN:
-                    sel = (sel + 1) % len(slot_labels)
-                    play_menu_sound("hover")
-                if event.key == pygame.K_RETURN:
-                    play_menu_sound("click")
-                    if sel == len(slot_labels) - 1:  # Back
-                        return "BACK"
-                    else:  # Save to slot
-                        save_to_slot(sel, game_state)
-                        return "SAVED"
-            
-            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                for i, r in enumerate(rects):
-                    if r.collidepoint(event.pos):
-                        play_menu_sound("click")
-                        if i == len(slot_labels) - 1:  # Back
-                            return "BACK"
-                        else:  # Save to slot
-                            save_to_slot(i, game_state)
-                            return "SAVED"
-        
-        for i, label in enumerate(slot_labels):
-            if rects[i].collidepoint(m_pos):
-                if last_hovered != i:
-                    play_menu_sound("hover")
-                last_hovered = i
-                sel = i
-            color = (212, 91, 18) if i == sel else (255, 255, 255)
-            txt = small_font.render(label, True, color)
-            screen.blit(txt, (50, 150 + i * 70))
-        
-        if not any(rect.collidepoint(m_pos) for rect in rects):
-            last_hovered = None
-        
-        if needs_fade_in:
-            fade_menu_in(screen)
-            needs_fade_in = False
-        else:
-            pygame.display.flip()
+                if event.key in (pygame.K_UP, pygame.K_DOWN):
+                    selected = (selected + (1 if event.key == pygame.K_DOWN else -1)) % 5
+                if event.key in (pygame.K_DELETE, pygame.K_x):
+                    if selected > 0 and not slots[selected]["empty"] and not load_mode:
+                        confirmation = ("delete", selected)
+                if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                    slot = slots[selected]
+                    if load_mode:
+                        if not slot["empty"]:
+                            return slot["slot"]
+                    elif selected > 0:
+                        if slot["empty"]:
+                            return selected
+                        confirmation = ("overwrite", selected)
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and not confirmation:
+                for i, row in enumerate(rows):
+                    if row.collidepoint(event.pos):
+                        selected = i
+                        slot = slots[i]
+                        if load_mode and not slot["empty"]:
+                            return slot["slot"]
+                        if not load_mode and i > 0:
+                            if slot["empty"]:
+                                return i
+                            confirmation = ("overwrite", i)
+                        break
+
+        screen.blit(background, (0, 0))
+        shade = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
+        shade.fill((0, 0, 0, 175))
+        screen.blit(shade, (0, 0))
+        pygame.draw.rect(screen, (18, 21, 28), panel, border_radius=8)
+        pygame.draw.rect(screen, (58, 66, 82), panel, 1, border_radius=8)
+        heading = title_font.render("ЗАВАНТАЖЕННЯ ГРИ" if load_mode else "ЗБЕРЕЖЕННЯ ГРИ", True, (230, 236, 245))
+        screen.blit(heading, (panel.x + 20, panel.y + 14))
+        subtitle = detail_font.render("Оберіть слот", True, (170, 180, 195))
+        screen.blit(subtitle, (panel.right - subtitle.get_width() - 20, panel.y + 23))
+        for i, (row, slot) in enumerate(zip(rows, slots)):
+            pygame.draw.rect(screen, (39, 49, 66) if i == selected else (27, 32, 42), row, border_radius=4)
+            if i == selected:
+                pygame.draw.rect(screen, (77, 163, 255), (row.x, row.y + 3, 4, row.height - 6))
+            label = "АВТОЗБЕРЕЖЕННЯ" if i == 0 else f"СЛОТ {i}"
+            label_surf = detail_font.render(label, True, (230, 236, 245))
+            if i == 0:
+                lock = pygame.Rect(row.x + 10, row.centery - 2, 10, 9)
+                pygame.draw.arc(screen, (170, 180, 195), (lock.x + 2, lock.y - 6, 6, 10), 0, math.pi, 2)
+                pygame.draw.rect(screen, (170, 180, 195), lock, border_radius=2)
+            screen.blit(label_surf, (row.x + (26 if i == 0 else 12), row.centery - label_surf.get_height() // 2))
+            center_x = row.x + min(180, row.width // 3)
+            right_width = min(155, row.width // 3)
+            if slot["empty"]:
+                detail = detail_font.render("— ПОРОЖНІЙ СЛОТ —", True, (125, 137, 155))
+            else:
+                mission = _fit_save_text(body_font, slot["mission"], row.right - right_width - center_x - 8)
+                detail = body_font.render(mission, True, (230, 236, 245))
+                cash = detail_font.render(f"${slot['money']}", True, (104, 211, 145))
+                stamp = str(slot["saved_at"]).replace("T", " ")
+                try:
+                    from datetime import datetime
+                    stamp = datetime.fromisoformat(stamp).strftime("%d.%m.%Y %H:%M")
+                except ValueError:
+                    pass
+                date = detail_font.render(stamp, True, (170, 180, 195))
+                screen.blit(cash, (row.right - right_width, row.y + 4))
+                screen.blit(date, (row.right - right_width, row.y + 5 + cash.get_height()))
+            screen.blit(detail, (center_x, row.centery - detail.get_height() // 2))
+        footer = pygame.Rect(panel.x + 16, panel.bottom - 40, panel.width - 32, 28)
+        pygame.draw.rect(screen, (25, 29, 38), footer, border_radius=4)
+        legend = "[↑/↓] Вибір    [Enter] Завантажити    [Esc] Назад" if load_mode else "[↑/↓] Вибір    [Enter] Зберегти    [X / Del] Видалити    [Esc] Назад"
+        hint = detail_font.render(legend, True, (190, 200, 215))
+        screen.blit(hint, (footer.x + 8, footer.centery - hint.get_height() // 2))
+        if confirmation:
+            action, slot = confirmation
+            message = (f"Видалити збереження зі Слота #{slot}?" if action == "delete"
+                       else f"Перезаписати збереження у Слот #{slot}?")
+            dialog = pygame.Rect(0, 0, min(panel.width - 16, 460), 90)
+            dialog.center = panel.center
+            pygame.draw.rect(screen, (18, 21, 28), dialog, border_radius=6)
+            pygame.draw.rect(screen, (77, 163, 255), dialog, 2, border_radius=6)
+            for value, y in ((message, dialog.y + 14), ("[Enter] Так    [Esc] Ні", dialog.y + 48)):
+                surface = body_font.render(value, True, (230, 236, 245))
+                screen.blit(surface, surface.get_rect(midtop=(dialog.centerx, y)))
+        pygame.display.flip()
         clock.tick(FPS)
 
 
@@ -8028,6 +8091,12 @@ def draw_return_to_companion_prompt(
     return panel
 
 
+def _radio_panel_rect(screen_width, status_size, hint_size):
+    """Keep the radio panel below the mission objective panel."""
+    width = min(screen_width - 40, max(status_size[0], hint_size[0]) + 28)
+    return pygame.Rect(16, 80, width, status_size[1] + hint_size[1] + 16)
+
+
 def draw_mission_objective(
     screen,
     objective_text: str,
@@ -9217,7 +9286,7 @@ def draw_mobile_phone(screen, money, game_time, font_small, current_app, phone_s
         )
         screen.blit(weather_text, (display_rect.x + 15, display_rect.y + 95))
 
-def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False):
+def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False, save_data=None):
     """Run ATOF's continuous open-world game session."""
     if tutorial_mode:
         continue_game = False
@@ -9267,7 +9336,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
     game_audio = resources.audio
     phone_click_sfx = game_audio.phone_click
     current_app = 0  # 0 is the phone menu; 1–9 are apps.
-    game_save = load_game_save() if continue_game else None
+    import save_system
+    game_save = (save_data if save_data is not None else save_system.load_latest()) if continue_game else None
     money = game_save.get("money", 100) if game_save else 100
     total_earned = game_save.get("earned", 0) if game_save else 0
     total_spent = game_save.get("spent", 0) if game_save else 0
@@ -9371,7 +9441,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
     gunshop_collision = assets.gunshop_collision
 
     show_debug = False
-    game_state = game_save.get("game_state", "HOUSE") if game_save else "HOUSE"
+    game_state = "HOUSE"
     scene_manager = SceneManager(game_state)
     scene_manager.register("CITY")
     scene_manager.register("HOUSE")
@@ -9442,19 +9512,9 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         game_save.get("survival_minute_progress", game_time % 60) if game_save else game_time % 60,
     )
     atom_h = HousePlayer(*HOUSE_ENTRY_SPOT)
-    atom_h.pos.update(HOUSE_ENTRY_SPOT)
-    if game_save and game_save.get("game_state") == "HOUSE":
-        house_data = game_save.get("house_player", {})
-        atom_h.pos.update(
-            house_data.get("x", HOUSE_ENTRY_SPOT[0]),
-            house_data.get("y", HOUSE_ENTRY_SPOT[1]),
-        )
-        atom_h.angle = house_data.get("angle", 0)
-    safe_house_spawn = _safe_house_spawn(house_collision, atom_h.pos)
-    if safe_house_spawn is None:
-        safe_house_spawn = _safe_house_spawn(house_collision, HOUSE_ENTRY_SPOT)
-    if safe_house_spawn is not None:
-        atom_h.pos.update(safe_house_spawn)
+    if game_save:
+        place_player_at_bed(atom_h)
+        atom_h.angle = game_save.get("house_player", {}).get("angle", 0)
     atom_g = HousePlayer(*GUNSHOP_ENTRY_SPOT)
     atom_g.pos.update(GUNSHOP_ENTRY_SPOT)
     gps = GPS()
@@ -10069,14 +10129,10 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                                     witnesses=ambient_pedestrians,
                                     scanner_visible=alert_scanned)
 
-    def save_sleep_game():
+    def save_sleep_game(slot):
         if tutorial_mode:
             return
-        save_game_state(game_state, atom, atom_h, car, weapons, wanted,
-                                        honor_and_respect, money, total_earned, total_spent, game_time,
-                                        collected_treasures, distance_since_crash, current_drift_distance,
-                                        survival, garage_cars, shop_income_day,
-                                        night_delivery_state=night_delivery.state())
+        save_system.save_manual(slot, get_current_game_state())
         save_session_statistics(money, total_earned, total_spent, game_time, collected_treasures,
                                         personal_records, honor_and_respect)
         if story_runtime is not None:
@@ -10940,6 +10996,16 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             right_items, on_take, on_store, compact=True,
         )
 
+    last_completed_mission = game_save.get("last_mission", "Вільний режим") if game_save else "Вільний режим"
+
+    def completed_quests():
+        manager = story_runtime.quest_manager if story_runtime is not None else quest_manager
+        if manager is None:
+            return set()
+        return {key for key, progress in manager.progress.items() if progress.state == "completed"}
+
+    completed_quest_ids = completed_quests()
+
     def get_current_game_state():
         active_quest_manager = (
             story_runtime.quest_manager
@@ -10949,7 +11015,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         quest_state = (
             active_quest_manager.to_save_data() if active_quest_manager is not None else None
         )
-        return build_game_state_data(
+        data = build_game_state_data(
             game_state,
             atom,
             atom_h,
@@ -10970,6 +11036,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
             quest_state=quest_state,
             night_delivery_state=night_delivery.state(),
         )
+        data["last_mission"] = last_completed_mission
+        return data
 
     def _advance_game_time(minutes):
         nonlocal game_time, shop_income_day, money, total_earned, money_history
@@ -11119,6 +11187,17 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
         except Exception:
             _quest_hook_logger.debug("story/quest update hook failed", exc_info=True)
             story_snapshot = None
+
+        newly_completed = completed_quests() - completed_quest_ids
+        if newly_completed:
+            completed_quest_ids.update(newly_completed)
+            manager = story_runtime.quest_manager if story_runtime is not None else quest_manager
+            last_completed_mission = manager.definitions[sorted(newly_completed)[-1]].title
+            if not tutorial_mode:
+                try:
+                    save_system.save_autosave(get_current_game_state())
+                except OSError:
+                    _log.exception("Could not autosave completed quest")
 
         # GTA-style: keep GPS pointed at the current story objective when it changes.
         if story_runtime is not None:
@@ -11890,6 +11969,12 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     gps.set_destination(tuple(night_delivery.garage_pos))
                 elif night_delivery.stage == night_delivery.STAGE_DONE:
                     gps.clear_destination()
+                    last_completed_mission = "Нічна доставка"
+                    if not tutorial_mode:
+                        try:
+                            save_system.save_autosave(get_current_game_state())
+                        except OSError:
+                            _log.exception("Could not autosave completed mission")
                 last_mission_stage = night_delivery.stage
             
             # Hard collision resolution between Atom and all NPCs, and NPC-NPC
@@ -12233,13 +12318,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     ).split("|", 1)[0].strip()
                     status_surf = small_font.render(radio_status, True, (238, 164, 47))
                     hint_surf = small_font.render("4  on/off   5  next", True, (170, 180, 195))
-                    plate_w = min(
-                        screen.get_width() - 40,
-                        max(status_surf.get_width(), hint_surf.get_width()) + 28,
-                    )
-                    plate = pygame.Rect(
-                        16, 44, plate_w,
-                        status_surf.get_height() + hint_surf.get_height() + 16,
+                    plate = _radio_panel_rect(
+                        screen.get_width(), status_surf.get_size(), hint_surf.get_size()
                     )
                     _engine_ui.draw_glass_panel(screen, plate, alpha=225, radius=8)
                     screen.blit(status_surf, (plate.x + 14, plate.y + 8))
@@ -12589,18 +12669,28 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
 
         pygame.display.flip()
         if sleep_requested:
+            slot = 1 if tutorial_mode else save_slot_menu(
+                screen, game_font, small_font, settings, translations,
+                SUPPORTED_LANGUAGES, game_state, controls=keyboard
+            )
+            sleep_requested = False
+            if slot == "EXIT":
+                save_last_session_stats()
+                return "EXIT"
+            if slot == "BACK":
+                continue
             fade_screen(screen, True)
             _advance_game_time(540)
             survival.sleep(540, atom)
             fridge_stock[:] = FRIDGE_STARTING_STOCK
-            if atom.health <= 0:
-                atom.health = atom.max_health
-                safe_house_spawn = _safe_house_spawn(
-                    house_collision, HOUSE_ENTRY_SPOT
-                )
-                if safe_house_spawn is not None:
-                    atom_h.pos.update(safe_house_spawn)
-            save_sleep_game()
+            place_player_at_bed(atom_h)
+            try:
+                save_sleep_game(slot)
+                wanted_notice = f"Гру збережено у Слот #{slot}" if not tutorial_mode else ""
+            except OSError:
+                _log.exception("Could not save manual slot")
+                wanted_notice = "Не вдалося зберегти гру"
+            wanted_notice_until = time.perf_counter() + 2.5
             if tutorial:
                 tutorial["slept_or_saved"] = True
             sleep_requested = False

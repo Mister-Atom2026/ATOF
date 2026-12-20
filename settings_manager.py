@@ -191,9 +191,9 @@ def _normalize_statistics(values: dict) -> dict[str, int | float | str]:
     return statistics
 
 
-def load_game_save():
+def load_game_save(path=None):
     try:
-        values = json.loads(GAME_SAVE_PATH.read_text(encoding="utf-8"))
+        values = json.loads((path or GAME_SAVE_PATH).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
     if not isinstance(values, dict):
@@ -207,12 +207,12 @@ def load_game_save():
     house_player = values.get("house_player", {})
     if not isinstance(house_player, dict):
         house_player = {}
-    house_x = _finite_number(house_player.get("x"), default=147.0, maximum=750.0)
-    house_y = _finite_number(house_player.get("y"), default=156.0, maximum=300.0)
+    house_x = _finite_number(house_player.get("x"), default=163.0, maximum=750.0)
+    house_y = _finite_number(house_player.get("y"), default=158.0, maximum=300.0)
     if "x" not in house_player or "y" not in house_player or (
         abs(house_x - 723) < 40 and abs(house_y - 128) < 40
     ):
-        house_x, house_y = 147.0, 156.0
+        house_x, house_y = 163.0, 158.0
     required_positions = (player.get("x"), player.get("y"), car.get("x"), car.get("y"))
     if any(not isinstance(value, (int, float)) or not math.isfinite(value) for value in required_positions):
         return None
@@ -313,6 +313,8 @@ def load_game_save():
         "earned": _bounded_int(values.get("earned"), 0, 0, 2**31 - 1),
         "spent": _bounded_int(values.get("spent"), 0, 0, 2**31 - 1),
         "game_time": game_time,
+        "last_mission": values.get("last_mission", "Вільний режим")
+        if isinstance(values.get("last_mission", "Вільний режим"), str) else "Вільний режим",
         "shop_income_day": _bounded_int(values.get("shop_income_day"), 0, 0, 2**31 - 1),
         "collected_treasures": treasures,
         "distance_streak": _finite_number(values.get("distance_streak")),

@@ -1,0 +1,108 @@
+import pygame
+import pytest
+
+import engine
+import save_system
+import settings_manager
+
+
+@pytest.fixture
+def storage(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings_manager, "SAVE_SLOTS_DIR", tmp_path / "slots")
+    monkeypatch.setattr(settings_manager, "GAME_SAVE_PATH", tmp_path / "legacy.json")
+    return tmp_path
+
+
+def state(money):
+    return {
+        "player": {"x": 20, "y": 30},
+        "car": {"x": 40, "y": 50},
+        "game_state": "CITY",
+        "money": money,
+        "last_mission": "Нічна доставка",
+    }
+
+
+def test_manual_slots_and_independent_autosave(storage):
+    assert [s["slot"] for s in save_system.list_slots()] == ["autosave", 1, 2, 3, 4]
+    save_system.save_manual(1, state(100))
+    save_system.save_autosave(state(200))
+    save_system.save_manual(1, state(300))
+    assert save_system.load_slot(1)["money"] == 300
+    assert save_system.load_slot(save_system.AUTOSAVE)["money"] == 200
+    assert save_system.slot_info(1)["mission"] == "Нічна доставка"
+    save_system.delete_manual(1)
+    assert save_system.load_slot(1) is None
+    assert save_system.load_latest()["money"] == 200
+    with pytest.raises(ValueError):
+        save_system.save_manual(save_system.AUTOSAVE, state(0))
+    with pytest.raises(ValueError):
+        save_system.delete_manual(save_system.AUTOSAVE)
+
+
+def test_radio_below_mission_panel():
+    pygame.font.init()
+    screen = pygame.Surface((800, 600))
+    mission = engine.draw_mission_objective(screen, "Ціль: Закупіться у магазині")
+    radio = engine._radio_panel_rect(800, (300, 25), (100, 20))
+    assert radio.y > 64
+    assert not mission.colliderect(radio)
+    assert radio.top > mission.bottom
+
+
+def test_officer_approaches_after_four_updates():
+    officer = engine.HostileOfficer((100, 100))
+    target = pygame.Vector2(400, 100)
+    initial = officer.pos.distance_to(target)
+    for _ in range(4):
+        officer.update(0.1, target, pursue=True)
+    assert officer.pos.distance_to(target) < initial
+    assert officer.combat_state == "approach"
+    close_target = officer.pos + pygame.Vector2(80, 0)
+    officer.update(0.1, close_target, pursue=True)
+    assert officer.combat_state != "retreat"
+    assert officer.pos.distance_to(close_target) < 100
+
+
+def test_bed_placement_and_load_normalization(storage):
+    player = type("HousePlayer", (), {"pos": pygame.Vector2(300, 48)})()
+    assert engine.place_player_at_bed(player) == "HOUSE"
+    assert player.pos == pygame.Vector2(163, 158)
+    save_system.save_manual(2, state(100))
+    loaded = save_system.load_slot(2)
+    assert loaded is not None
+    assert engine.place_player_at_bed(player) == "HOUSE"
+    assert player.pos == pygame.Vector2(163, 158)
+
+
+def test_save_menu_confirmation_and_delete(storage, monkeypatch):
+    pygame.font.init()
+    screen = pygame.Surface((800, 600))
+    font = pygame.font.Font(None, 22)
+    save_system.save_manual(1, state(100))
+    events = iter([
+        [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+         pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE),
+         pygame.event.Event(pygame.KEYDOWN, key=pygame.K_x),
+         pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+         pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN)]
+    ])
+    monkeypatch.setattr(pygame.event, "get", lambda: next(events))
+    monkeypatch.setattr(pygame.display, "flip", lambda: None)
+    assert engine.save_slot_menu(screen, font, font) == 1
+    assert save_system.load_slot(1) is None
+
+
+def test_autosave_cannot_be_overwritten_in_menu(storage, monkeypatch):
+    pygame.font.init()
+    screen = pygame.Surface((800, 600))
+    font = pygame.font.Font(None, 22)
+    save_system.save_autosave(state(100))
+    monkeypatch.setattr(pygame.event, "get", lambda: [
+        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_UP),
+        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DELETE),
+        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE),
+    ])
+    assert engine.save_slot_menu(screen, font, font) == "BACK"
+    assert save_system.load_slot(save_system.AUTOSAVE)["money"] == 100

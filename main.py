@@ -583,13 +583,15 @@ def apply_video_settings():
     save_settings(APP_SETTINGS)
 
 
-def launch_open_world(continue_game):
+def launch_open_world(continue_game, save_data=None):
     global screen, WIDTH, HEIGHT
     pygame.mixer.music.stop()
+    load_options = {"save_data": save_data} if save_data is not None else {}
     result = open_world.run(
         screen,
         APP_SETTINGS,
         continue_game=continue_game,
+        **load_options,
     )
     screen = pygame.display.get_surface()
     WIDTH, HEIGHT = screen.get_size()
@@ -604,12 +606,27 @@ def launch_open_world(continue_game):
 
 
 def start_open_world():
+    import save_system
     game_save = engine.load_game_save()
+    if game_save is None:
+        game_save = save_system.load_latest()
     return launch_open_world(continue_game=game_save is not None)
 
 
 def activate_menu_option(index):
     global screen, WIDTH, HEIGHT
+    if index == 5:
+        import save_system
+        slot = engine.save_slot_menu(screen, settings_font, settings_font, APP_SETTINGS,
+                                     translations, LANGUAGES, load_mode=True)
+        if slot == "EXIT":
+            return False
+        if slot == "BACK":
+            return "BACK"
+        data = save_system.load_slot(slot)
+        if data is None:
+            return "BACK"
+        return launch_open_world(continue_game=True, save_data=data)
     if index == 0:
         return start_open_world()
 
@@ -837,7 +854,8 @@ def main():
         while True:
             language = LANGUAGES[APP_SETTINGS["lang_idx"]]
             text = translations[language]
-            options = [text["play"], text["settings"], text.get("tutorial", "Tutorial"), text["additional_content"], text["exit"]]
+            option_ids = [0, 5, 1, 2, 3, 4]
+            options = [text["play"], text["load_save"], text["settings"], text.get("tutorial", "Tutorial"), text["additional_content"], text["exit"]]
 
             screen.fill(COLOR_BG)
             draw_logo()
@@ -903,7 +921,7 @@ def main():
                         if rect.collidepoint(event.pos):
                             selected_index = index
                             engine.play_menu_sound("click")
-                            result = activate_menu_option(index)
+                            result = activate_menu_option(option_ids[index])
                             if result is False or result == "EXIT":
                                 return
                             if result == "BACK":
@@ -919,7 +937,7 @@ def main():
                         engine.play_menu_sound("hover")
                     elif event.key == pygame.K_RETURN:
                         engine.play_menu_sound("click")
-                        result = activate_menu_option(selected_index)
+                        result = activate_menu_option(option_ids[selected_index])
                         if result is False or result == "EXIT":
                             return
                         if result == "BACK":
