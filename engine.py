@@ -915,6 +915,44 @@ def _actor_slide(start, destination, col_mask, vehicles):
 _HOUSE_ACTOR_SPRITE_SIZE = 48
 
 
+@lru_cache(maxsize=16)
+def _interior_sprite_at_zoom(sprite, zoom):
+    size = (max(1, round(sprite.get_width() * zoom)),
+            max(1, round(sprite.get_height() * zoom)))
+    # The indoor sprites are nearest-neighbour 3x copies of the 16px artwork.
+    # Interpolate from the artwork itself so its stepped edges are softened too.
+    source = pygame.transform.scale(sprite, (16, 16))
+    soft = pygame.transform.smoothscale(source.premul_alpha(), size)
+    nearest = pygame.transform.scale(source.premul_alpha(), size)
+    # Keep the original pixel-art colors inside the silhouette while smoothing its edge.
+    for y in range(size[1]):
+        for x in range(size[0]):
+            r, g, b, a = soft.get_at((x, y))
+            if a == 255:
+                soft.set_at((x, y), nearest.get_at((x, y)))
+            elif a:
+                alpha = max(0, min(255, round((a - 96) * 255 / 64)))
+                nr, ng, nb, na = nearest.get_at((x, y))
+                if na == 255:
+                    soft.set_at((x, y), (round(nr * alpha / 255), round(ng * alpha / 255),
+                                         round(nb * alpha / 255), alpha))
+                else:
+                    soft.set_at((x, y), (round(r * alpha / a), round(g * alpha / a),
+                                         round(b * alpha / a), alpha))
+    return soft
+
+
+@lru_cache(maxsize=128)
+def _rotated_interior_sprite(sprite, zoom, angle):
+    return pygame.transform.rotozoom(_interior_sprite_at_zoom(sprite, zoom), -angle, 1.0)
+
+
+def _draw_interior_actor_sprite(screen, sprite, center, angle, zoom):
+    # Rotate at display resolution to avoid magnifying the rotation's stair steps.
+    rotated = _rotated_interior_sprite(sprite, float(zoom), round(angle) % 360)
+    screen.blit(rotated, rotated.get_rect(center=center), special_flags=pygame.BLEND_PREMULTIPLIED)
+
+
 class CompanionAI:
     """Reusable follow-the-player companion brain with hysteresis state machine + breadcrumbs.
 
@@ -1033,8 +1071,9 @@ class CompanionAI:
         if scene == self._scene:
             return
         origin = pygame.Vector2(player_pos)
+        spacing = 48 if scene == "HOUSE" else 32
         offsets = (
-            pygame.Vector2(32, 0), pygame.Vector2(-32, 0),
+            pygame.Vector2(spacing, 0), pygame.Vector2(-spacing, 0),
             pygame.Vector2(0, 32), pygame.Vector2(0, -32),
             pygame.Vector2(20, 20), pygame.Vector2(-20, 20),
             pygame.Vector2(20, -20), pygame.Vector2(-20, -20),
@@ -1042,7 +1081,8 @@ class CompanionAI:
         )
         destination = next(
             (origin + offset for offset in offsets
-             if _actor_can_stand(origin + offset, col_mask, ())), origin
+             if _actor_can_stand(origin + offset, col_mask, ())
+             and _actor_slide(origin, origin + offset, col_mask, ()).distance_squared_to(origin + offset) < 1e-6), origin
         )
         self.pos.update(destination)
         self.velocity.update(0, 0)
@@ -1052,6 +1092,24 @@ class CompanionAI:
         self._state = self._prev_state = self.STATE_IDLE
         self._is_waiting_for_player = self._gps_override_active = False
         self._scene = scene
+
+    def keep_clear_of_player(self, player_pos, col_mask, dt, minimum=42.0):
+        """Step aside when the player walks into the companion indoors."""
+        player_pos = pygame.Vector2(player_pos)
+        delta = self.pos - player_pos
+        distance = delta.length()
+        if distance >= minimum or dt <= 0:
+            return
+        direction = delta / distance if distance > 1e-6 else pygame.Vector2(1, 0)
+        step = min(minimum - distance, 300.0 * dt)
+        best = self.pos.copy()
+        best_distance = distance
+        for angle in (0, 45, -45, 90, -90, 135, -135, 180):
+            candidate = _actor_slide(self.pos, self.pos + direction.rotate(angle) * step, col_mask, ())
+            candidate_distance = candidate.distance_to(player_pos)
+            if candidate_distance > best_distance + 1e-6:
+                best, best_distance = candidate, candidate_distance
+        self.pos.update(best)
 
     def _can_stand_at(self, pos, col_mask, vehicles) -> bool:
         return _actor_can_stand(pos, col_mask, vehicles)
@@ -1431,12 +1489,9 @@ class CompanionAI:
                         self.original_image, (_HOUSE_ACTOR_SPRITE_SIZE, _HOUSE_ACTOR_SPRITE_SIZE)
                     )
                     self._interior_sprite_source = self.original_image
-                rotated = pygame.transform.rotate(self._interior_sprite, -self.render_angle)
-                scaled = pygame.transform.smoothscale(
-                    rotated, (max(1, int(rotated.get_width() * zoom)),
-                              max(1, int(rotated.get_height() * zoom)))
+                _draw_interior_actor_sprite(
+                    screen, self._interior_sprite, center, self.render_angle, zoom
                 )
-                screen.blit(scaled, scaled.get_rect(center=center))
         else:
             # Fallback when the sprite failed to load (non-orange marker)
             pygame.draw.circle(screen, (120, 190, 255), center, self.COLLISION_RADIUS)
@@ -2754,19 +2809,12 @@ class HousePlayer:
     def draw(self, screen, offset_x, offset_y, zoom=1.0):
         if not self.image:
             return
-        rotated = pygame.transform.rotate(self.image, -self.angle)
+        center = (int(self.pos.x + offset_x), int(self.pos.y + offset_y))
         if zoom != 1.0:
-            rotated = pygame.transform.smoothscale(
-                rotated,
-                (
-                    max(1, int(rotated.get_width() * zoom)),
-                    max(1, int(rotated.get_height() * zoom)),
-                ),
-            )
-        rect = rotated.get_rect(
-            center=(int(self.pos.x + offset_x), int(self.pos.y + offset_y))
-        )
-        screen.blit(rotated, rect)
+            _draw_interior_actor_sprite(screen, self.image, center, self.angle, zoom)
+        else:
+            rotated = pygame.transform.rotate(self.image, -self.angle)
+            screen.blit(rotated, rotated.get_rect(center=center))
 
 
 @dataclass(frozen=True)
@@ -11902,6 +11950,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False)
                     companion.change_scene("HOUSE", atom_h.pos, house_collision)
                     companion.update(frame_scale / 60.0, atom_h, None, False,
                                      night_delivery.navigator, house_collision)
+                    companion.keep_clear_of_player(atom_h.pos, house_collision, frame_scale / 60.0)
                 if "nightstand" not in collected_treasures:
                     if atom_h.pos.distance_to(pygame.Vector2(206, 199)) < 40:
                         money += 200

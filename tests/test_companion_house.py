@@ -16,7 +16,7 @@ def test_companion_enters_house_follows_and_returns_to_city():
     player = SimpleNamespace(pos=pygame.Vector2(constants.HOUSE_ENTRY_SPOT))
     companion.change_scene("HOUSE", player.pos, mask)
     assert companion._scene == "HOUSE"
-    assert companion.pos.distance_to(player.pos) <= 33
+    assert companion.pos.distance_to(player.pos) <= 49
     assert engine._actor_can_stand(companion.pos, mask, ())
     start = companion.pos.copy()
     navigator = engine.WorldNavigator()
@@ -32,7 +32,7 @@ def test_companion_enters_house_follows_and_returns_to_city():
     city.fill("white")
     companion.change_scene("CITY", (50, 50), city)
     assert companion._scene == "CITY"
-    assert companion.pos.distance_to(pygame.Vector2(50, 50)) <= 33
+    assert companion.pos.distance_to(pygame.Vector2(50, 50)) <= 49
     assert not companion._player_trail
     assert not companion.in_car
 
@@ -66,3 +66,20 @@ def test_companion_matches_atom_interior_sprite_size_and_rotation():
         companion.draw(actual, 0, 0, zoom=4)
         player.draw(expected, 0, 0, zoom=4)
         assert pygame.image.tobytes(actual, "RGBA") == pygame.image.tobytes(expected, "RGBA")
+
+
+def test_companion_steps_aside_when_player_overlaps():
+    mask = pygame.Surface((200, 200))
+    mask.fill("white")
+    companion = engine.CompanionAI((100, 100))
+    for _ in range(12):
+        companion.keep_clear_of_player((100, 100), mask, 1 / 60)
+    assert companion.pos.distance_to(pygame.Vector2(100, 100)) >= 42 - 1e-6
+
+
+def test_interior_rotation_has_antialiased_edges():
+    sprite = pygame.Surface((48, 48), pygame.SRCALPHA)
+    pygame.draw.polygon(sprite, (255, 130, 0), [(6, 24), (24, 6), (42, 24), (24, 42)])
+    rotated = engine._rotated_interior_sprite(sprite, 4.0, 37)
+    alpha = pygame.surfarray.array_alpha(rotated)
+    assert ((alpha > 0) & (alpha < 255)).any()
