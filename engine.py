@@ -949,23 +949,65 @@ def _vehicle_exit_position(vehicle, col_mask, vehicles):
     return None
 
 
+@lru_cache(maxsize=32)
+def _circle_mask_for_radius(radius: int) -> pygame.Mask:
+    """Return a cached filled-circle mask for accurate actor-vs-sprite collision."""
+    r = max(1, int(radius))
+    diameter = r * 2 + 1
+    surf = pygame.Surface((diameter, diameter), pygame.SRCALPHA)
+    pygame.draw.circle(surf, (255, 255, 255, 255), (r, r), r)
+    return pygame.mask.from_surface(surf)
+
+
+def _push_actors_on_contact(start_pos, desired_pos, col_mask, vehicles, actors) -> None:
+    """Nudge pushable actors (e.g. Copper) when the player walks into their hitbox."""
+    if not actors:
+        return
+    start = pygame.Vector2(start_pos)
+    move_delta = pygame.Vector2(desired_pos) - start
+    if move_delta.length_squared() < 1e-8:
+        return
+    for actor in actors:
+        if not (hasattr(actor, "overlaps_circle") and hasattr(actor, "push_from_player")):
+            continue
+        actor_radius = 12.0 if getattr(actor, "_scene", "CITY") == "HOUSE" else 5.0
+        if (
+            move_delta.dot(pygame.Vector2(actor.pos) - start) > 0
+            and actor.overlaps_circle(desired_pos, actor_radius)
+        ):
+            actor.push_from_player(move_delta, col_mask, vehicles)
+
+
 def _actor_slide(start, destination, col_mask, vehicles, *, actors=(), separation=18.0):
     """Move in short steps, sliding along walls and keeping space between actors."""
     current = pygame.Vector2(start)
     delta = pygame.Vector2(destination) - current
     steps = max(1, math.ceil(delta.length() / 4.0))
     step = delta / steps
-    actor_positions = tuple(pygame.Vector2(pos) for pos in actors)
+    point_actors = []
+    mask_actors = []
+    for actor in actors:
+        if hasattr(actor, "overlaps_circle"):
+            mask_actors.append(actor)
+        else:
+            point_actors.append(pygame.Vector2(actor))
 
     def can_step(candidate):
         if not _actor_can_stand(candidate, col_mask, vehicles):
             return False
-        for pos in actor_positions:
+        for pos in point_actors:
             distance = candidate.distance_squared_to(pos)
             if distance < separation ** 2 and distance < current.distance_squared_to(pos) - 1e-6:
                 return False
             if distance < separation ** 2 and current.distance_squared_to(pos) >= separation ** 2:
                 return False
+        for actor in mask_actors:
+            actor_radius = 12.0 if getattr(actor, "_scene", "CITY") == "HOUSE" else 5.0
+            if actor.overlaps_circle(candidate, actor_radius):
+                if not actor.overlaps_circle(current, actor_radius):
+                    return False
+                if candidate.distance_squared_to(actor.pos) < current.distance_squared_to(actor.pos) - 1e-6:
+                    return False
         return True
 
     for _ in range(steps):
@@ -1031,6 +1073,13 @@ class CompanionAI:
     
     # Combat assist
     COMBAT_ASSIST_RANGE = 380.0  # help shoot enemies within this range
+
+    # Step-aside reaction when player approaches closely while idle
+    STEP_ASIDE_CHANCE = 0.18
+    STEP_ASIDE_COOLDOWN = 2.5
+    STEP_ASIDE_DISTANCE = 5.0
+    STEP_ASIDE_SPEED = 40.0
+    PUSH_FACTOR = 0.65
     
     # Companion name for "Return to..." prompt (localized)
     COMPANION_NAME_KEY = "name_copper"  # translation key for companion name
@@ -1106,6 +1155,105 @@ class CompanionAI:
             self.image = self.original_image
         except (pygame.error, OSError):
             pass
+
+        # Pixel-accurate sprite hitbox (cropped to non-transparent bounds) + step-aside state
+        self._base_hitbox_surface: pygame.Surface | None = None
+        self._hitbox_source_id: int | None = None
+        self._hitbox_cache_key: tuple[int | None, str, float] | None = None
+        self._cached_hitbox_mask: pygame.Mask | None = None
+        self._build_base_hitbox_surface()
+        self._step_aside_cooldown: float = 0.0
+        self._step_aside_remaining = pygame.Vector2(0, 0)
+        self._player_was_close: bool = False
+        self._rng = random.Random()
+
+    def _build_base_hitbox_surface(self) -> None:
+        """Crop Copper's sprite to its opaque silhouette (or narrow oval fallback)."""
+        source = self.original_image
+        self._hitbox_source_id = id(source) if source is not None else None
+        self._hitbox_cache_key = None
+        self._cached_hitbox_mask = None
+        if source is not None:
+            bbox = source.get_bounding_rect()
+            if bbox.width > 0 and bbox.height > 0:
+                self._base_hitbox_surface = source.subsurface(bbox).copy()
+                return
+        fallback = pygame.Surface((12, 8), pygame.SRCALPHA)
+        pygame.draw.ellipse(fallback, (255, 255, 255, 255), fallback.get_rect())
+        self._base_hitbox_surface = fallback
+
+    def get_collision_mask(self) -> tuple[pygame.Mask, pygame.Rect]:
+        """Return pixel-accurate hitbox mask and world-space rect for Copper's silhouette."""
+        source_id = id(self.original_image) if self.original_image is not None else None
+        if source_id != self._hitbox_source_id or self._base_hitbox_surface is None:
+            self._build_base_hitbox_surface()
+
+        cache_key = (self._hitbox_source_id, self._scene, round(self.render_angle, 1))
+        if cache_key != self._hitbox_cache_key or self._cached_hitbox_mask is None:
+            surf = self._base_hitbox_surface
+            if self._scene == "HOUSE":
+                scale = _HOUSE_ACTOR_SPRITE_SIZE / self.SPRITE_SIZE
+                surf = pygame.transform.scale(
+                    surf,
+                    (max(1, round(surf.get_width() * scale)), max(1, round(surf.get_height() * scale))),
+                )
+            rotated = pygame.transform.rotate(surf, -self.render_angle)
+            bbox = rotated.get_bounding_rect()
+            if bbox.width > 0 and bbox.height > 0:
+                rotated = rotated.subsurface(bbox)
+            self._cached_hitbox_mask = pygame.mask.from_surface(rotated)
+            self._hitbox_cache_key = cache_key
+
+        mask = self._cached_hitbox_mask
+        rect = mask.get_rect(center=(round(self.pos.x), round(self.pos.y)))
+        return mask, rect
+
+    def get_hitbox_rect(self) -> pygame.Rect:
+        """Return tight bounding rect of Copper's silhouette hitbox."""
+        _, rect = self.get_collision_mask()
+        return rect
+
+    def overlaps_circle(self, center, radius: float = 5.0) -> bool:
+        """Check pixel-accurate overlap between Copper's mask and a circular actor body."""
+        if self.in_car:
+            return False
+        mask, rect = self.get_collision_mask()
+        r = max(1, int(round(radius)))
+        cx, cy = round(center[0]), round(center[1])
+        if not rect.inflate(r * 2 + 2, r * 2 + 2).collidepoint(cx, cy):
+            return False
+        circle_mask = _circle_mask_for_radius(r)
+        offset = (cx - r - rect.left, cy - r - rect.top)
+        return mask.overlap(circle_mask, offset) is not None
+
+    def push_from_player(self, push_delta, col_mask, vehicles=()) -> pygame.Vector2:
+        """Gently nudge Copper in the player's movement direction without entering walls."""
+        if self.in_car:
+            return pygame.Vector2(0, 0)
+        delta = pygame.Vector2(push_delta)
+        if delta.length_squared() < 1e-9:
+            return pygame.Vector2(0, 0)
+        desired = self.pos + delta * self.PUSH_FACTOR
+        new_pos = _actor_slide(self.pos, desired, col_mask, vehicles)
+        moved = new_pos - self.pos
+        self.pos.update(new_pos)
+        return moved
+
+    def _start_step_aside(self, player_pos: pygame.Vector2, col_mask, vehicles) -> bool:
+        """Pick a valid ~5px side/back step clear of walls."""
+        away = self.pos - player_pos
+        base_dir = away.normalize() if away.length_squared() > 1e-6 else pygame.Vector2(1, 0)
+        side_angles = [60, -60, 90, -90]
+        if self._rng.random() < 0.5:
+            side_angles = [-60, 60, -90, 90]
+        for angle in (*side_angles, 0, 120, -120):
+            candidate_dir = base_dir.rotate(angle)
+            target = self.pos + candidate_dir * self.STEP_ASIDE_DISTANCE
+            slid = _actor_slide(self.pos, target, col_mask, vehicles)
+            if slid.distance_to(self.pos) >= 1.5:
+                self._step_aside_remaining.update(candidate_dir * self.STEP_ASIDE_DISTANCE)
+                return True
+        return False
 
     def change_scene(self, scene, player_pos, col_mask):
         """Move the companion to a walkable position beside the player on a scene change."""
@@ -1316,6 +1464,8 @@ class CompanionAI:
         self._avoid_position = player_pos
         self._actor_clearance = 42.0 if self._scene == "HOUSE" else 18.0
         dist_to_player = self.pos.distance_to(player_pos)
+        if self._step_aside_cooldown > 0.0 and dt > 0.0:
+            self._step_aside_cooldown = max(0.0, self._step_aside_cooldown - dt)
         
         # Update breadcrumbs trail (only after mission started, i.e., not in IDLE before activation)
         # The trail is recorded when in FOLLOW or WAIT_FAR states
@@ -1389,6 +1539,31 @@ class CompanionAI:
         # Execute state behavior
         if self._state == self.STATE_IDLE:
             self.velocity.update(0, 0)
+            # Smooth ~5px step-aside with 15-20% chance and 2.5s cooldown when player approaches closely
+            close_threshold = 44.0 if self._scene == "HOUSE" else 16.0
+            is_close = dist_to_player <= close_threshold
+            if (
+                is_close
+                and not self._player_was_close
+                and self._step_aside_cooldown <= 0.0
+                and self._step_aside_remaining.length_squared() < 1e-6
+                and not self.in_car
+            ):
+                if self._rng.random() < self.STEP_ASIDE_CHANCE:
+                    if self._start_step_aside(player_pos, col_mask, vehicles):
+                        self._step_aside_cooldown = self.STEP_ASIDE_COOLDOWN
+            self._player_was_close = is_close
+
+            if self._step_aside_remaining.length_squared() > 1e-6 and dt > 0.0:
+                step_len = min(self._step_aside_remaining.length(), self.STEP_ASIDE_SPEED * dt)
+                step_vec = self._step_aside_remaining.normalize() * step_len
+                new_pos = _actor_slide(self.pos, self.pos + step_vec, col_mask, vehicles)
+                if new_pos.distance_to(self.pos) < 0.05:
+                    self._step_aside_remaining.update(0, 0)
+                else:
+                    self.pos.update(new_pos)
+                    self._step_aside_remaining -= step_vec
+
             # Wait at garage/start position - don't follow, don't record trail
             # Face player direction if they're nearby
             if dist_to_player > 1.0:
@@ -2820,6 +2995,7 @@ class HousePlayer:
         new_pos = self.pos + move
         x, y = int(new_pos.x), int(new_pos.y)
         if actors:
+            _push_actors_on_contact(self.pos, new_pos, col_mask, (), actors)
             self.pos = _actor_slide(self.pos, new_pos, col_mask, (), actors=actors, separation=42.0)
         elif 0 <= x < col_mask.get_width() and 0 <= y < col_mask.get_height():
             if col_mask.get_at((x, y))[:3] != (0, 0, 0):
@@ -5157,7 +5333,9 @@ class Player:
             vehicles.append(car_obj)
         previous = self.pos.copy()
         if col_mask is not None:
-            self.pos = _actor_slide(self.pos, self.pos + self.motion_velocity * dt, col_mask, vehicles,
+            desired_pos = self.pos + self.motion_velocity * dt
+            _push_actors_on_contact(self.pos, desired_pos, col_mask, vehicles, actors)
+            self.pos = _actor_slide(self.pos, desired_pos, col_mask, vehicles,
                                      actors=actors, separation=18.0)
         self.is_moving = self.pos.distance_squared_to(previous) > 1e-8
 
@@ -11879,7 +12057,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
                         and not phone_active
                     ),
                     can_sprint=survival.can_sprint and not phone_active,
-                    actors=(night_delivery.companion.pos,) if (
+                    actors=(night_delivery.companion,) if (
                         night_delivery.companion_active and not night_delivery.companion.in_car
                         and night_delivery.companion._scene == "CITY"
                     ) else (),
@@ -12047,7 +12225,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
                 off_y += random.uniform(-shake, shake)
         elif game_state == "HOUSE" and not scene_transition.active:
             if not fridge_menu_open:
-                house_actors = (night_delivery.companion.pos,) if night_delivery.companion_active else ()
+                house_actors = (night_delivery.companion,) if night_delivery.companion_active else ()
                 atom_h.update(keys, house_collision, frame_scale, actors=house_actors)
                 if night_delivery.companion_active:
                     companion = night_delivery.companion
