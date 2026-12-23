@@ -61,7 +61,8 @@ QUEST_MARKER_LETTERS = {
 # existing map, verified against world/vyshneve_collision.png.
 # Copper waits at (7700, 2500) - ~300px from garage (7991, 2338) to avoid
 # overlapping [E] prompts with garage interaction (GARAGE_RADIUS=100).
-NIGHT_DELIVERY_COPPER_POS = (7700, 2500)
+NIGHT_DELIVERY_COPPER_POS = (7842, 2311)
+NIGHT_DELIVERY_HOUSE_ENTRY_POS = (7723, 2320)
 # Mission target: the gun-shop entrance itself (GUNSHOP_POS). Used for the
 # objective marker, the yellow radar/GPS marker and the Stage-DRIVE trigger.
 NIGHT_DELIVERY_ROADSIDE_POS = GUNSHOP_POS

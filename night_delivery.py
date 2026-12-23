@@ -116,6 +116,7 @@ class NightDeliveryMission:
         navigator=None,
         companion=None,
         language_provider=None,
+        copper_in_house: bool = False,
     ):
         # Reusable engine systems (smart navigation + companion brain) can be
         # injected by the caller; otherwise they are built lazily below.
@@ -137,6 +138,9 @@ class NightDeliveryMission:
         self.stage = int(stage)
         if self.done:
             self.stage = self.STAGE_DONE
+        self.copper_in_house = bool(copper_in_house)
+        self.copper_returning_home = bool(self.done and not self.copper_in_house)
+        self.copper_home_stage = 2 if self.copper_in_house else 0
         self.roadside_pos = pygame.Vector2(constants.NIGHT_DELIVERY_ROADSIDE_POS)
         self.garage_pos = pygame.Vector2(constants.NIGHT_DELIVERY_GARAGE_POS)
         self.dialogue: tuple[tuple[str, str, str], ...] | None = None
@@ -199,7 +203,11 @@ class NightDeliveryMission:
     # ---------- persistence ----------
 
     def state(self) -> dict[str, object]:
-        return {"done": self.done, "stage": self.stage}
+        return {
+            "done": self.done,
+            "stage": self.stage,
+            "copper_in_house": self.copper_in_house,
+        }
 
     def consume_reward(self) -> int:
         if not self._pending_reward:
@@ -278,6 +286,12 @@ class NightDeliveryMission:
             self.done = True
             self.stage = self.STAGE_DONE
             self._pending_reward = True
+            self.copper_in_house = False
+            self.copper_returning_home = True
+            self.copper_home_stage = 0
+            if self.companion is not None:
+                self.companion.in_car = False
+                self.companion._prev_in_car = False
 
     @property
     def blocked(self) -> bool:
@@ -337,7 +351,11 @@ class NightDeliveryMission:
         if self.dialogue is not None:
             return
         if self.done:
-            if self.companion_active:
+            if self.copper_in_house:
+                return
+            if self.copper_returning_home:
+                self._update_copper_home_route(dt / 60.0, col_mask)
+            elif self.companion_active:
                 self._update_copper_ai(dt / 60.0, atom, car, in_car, col_mask, npc_cars, ())
             return
         player_pos = car.pos if in_car else atom.pos
@@ -492,6 +510,42 @@ class NightDeliveryMission:
                 wanted.clear()
                 self._start_dialogue(COMPLETE_DIALOGUE)
             return
+
+    def _update_copper_home_route(self, dt: float, col_mask) -> None:
+        """Walk Copper independently to (7842, 2311) then to house entry (7723, 2320)."""
+        if self.companion is None:
+            return
+        self.companion.in_car = False
+        self.companion._prev_in_car = False
+        waypoints = (
+            pygame.Vector2(constants.NIGHT_DELIVERY_COPPER_POS),
+            pygame.Vector2(constants.NIGHT_DELIVERY_HOUSE_ENTRY_POS),
+        )
+        if self.copper_home_stage >= len(waypoints):
+            self.copper_returning_home = False
+            self.copper_in_house = True
+            return
+        target = waypoints[self.copper_home_stage]
+        prev_pos = pygame.Vector2(self.copper_pos)
+        new_pos = self._smart_step(
+            prev_pos,
+            target,
+            150.0,
+            dt,
+            col_mask,
+            self.companion.nav,
+            tolerance=12.0,
+        )
+        delta = new_pos - prev_pos
+        if delta.length_squared() > 1e-4:
+            self.companion.angle = math.degrees(math.atan2(delta.y, delta.x))
+            self.companion.render_angle = self.companion.angle - 90.0
+        self.copper_pos = new_pos
+        if self.copper_pos.distance_to(target) <= 16.0:
+            self.copper_home_stage += 1
+            if self.copper_home_stage >= len(waypoints):
+                self.copper_returning_home = False
+                self.copper_in_house = True
 
     def _update_copper_ai(
         self,
@@ -760,7 +814,7 @@ class NightDeliveryMission:
         """Малює Міді біля дому, бандитів та маркери у світові координатах."""
         if self.done and not self.companion_active:
             return
-        if not self.copper_in_car:
+        if not self.copper_in_car and not self.copper_in_house:
             center = (
                 round(self.copper_pos.x + offset_x),
                 round(self.copper_pos.y + offset_y),

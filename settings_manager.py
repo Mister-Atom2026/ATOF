@@ -33,6 +33,7 @@ DEFAULT_SETTINGS = {
     "video_width": 1280,
     "video_height": 720,
     "fps_limit": 60,
+    "autosave_enabled": True,
     "keys": DEFAULT_KEYS,
 }
 _VOLUME_KEYS = ("music_volume", "npc_volume", "crash_volume", "button_volume", "footsteps_volume")
@@ -417,6 +418,7 @@ def _normalize_settings(values):
     settings["video_height"] = _bounded_int(settings.get("video_height"), DEFAULT_SETTINGS["video_height"], 600, 4320)
     fps_limit = _bounded_int(settings.get("fps_limit"), DEFAULT_SETTINGS["fps_limit"], 0, 240)
     settings["fps_limit"] = fps_limit if fps_limit in _FPS_LIMITS else DEFAULT_SETTINGS["fps_limit"]
+    settings["autosave_enabled"] = bool(settings.get("autosave_enabled", DEFAULT_SETTINGS["autosave_enabled"]))
     settings.pop("fullscreen", None)
     settings.pop("volume", None)
     return settings

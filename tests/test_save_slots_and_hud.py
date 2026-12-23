@@ -41,8 +41,10 @@ def test_manual_slots_and_independent_autosave(storage):
 
 
 def test_radio_below_mission_panel():
+    pygame.display.init()
     pygame.font.init()
-    screen = pygame.Surface((800, 600))
+    pygame.display.set_mode((800, 600))
+    screen = pygame.display.get_surface()
     mission = engine.draw_mission_objective(screen, "Ціль: Закупіться у магазині")
     radio = engine._radio_panel_rect(800, (300, 25), (100, 20))
     assert radio.y > 64
@@ -76,8 +78,10 @@ def test_bed_placement_and_load_normalization(storage):
 
 
 def test_save_menu_confirmation_and_delete(storage, monkeypatch):
+    pygame.display.init()
     pygame.font.init()
-    screen = pygame.Surface((800, 600))
+    pygame.display.set_mode((800, 600))
+    screen = pygame.display.get_surface()
     font = pygame.font.Font(None, 22)
     save_system.save_manual(1, state(100))
     events = iter([
@@ -94,23 +98,31 @@ def test_save_menu_confirmation_and_delete(storage, monkeypatch):
 
 
 def test_autosave_cannot_be_overwritten_in_menu(storage, monkeypatch):
+    pygame.display.init()
     pygame.font.init()
-    screen = pygame.Surface((800, 600))
+    pygame.display.set_mode((800, 600))
+    screen = pygame.display.get_surface()
     font = pygame.font.Font(None, 22)
     save_system.save_autosave(state(100))
-    monkeypatch.setattr(pygame.event, "get", lambda: [
-        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_UP),
-        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
-        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DELETE),
-        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE),
+    events = iter([
+        [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_UP),
+         pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+         pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DELETE),
+         pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE),
+         pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)],
+        [],
     ])
+    monkeypatch.setattr(pygame.event, "get", lambda: next(events, []))
+    monkeypatch.setattr(pygame.display, "flip", lambda: None)
     assert engine.save_slot_menu(screen, font, font) == "BACK"
     assert save_system.load_slot(save_system.AUTOSAVE)["money"] == 100
 
 
 def test_overwrite_requires_confirmation(storage, monkeypatch):
+    pygame.display.init()
     pygame.font.init()
-    screen = pygame.Surface((800, 600))
+    pygame.display.set_mode((800, 600))
+    screen = pygame.display.get_surface()
     font = pygame.font.Font(None, 22)
     save_system.save_manual(1, state(100))
     keys = iter([pygame.K_RETURN, pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_RETURN])
@@ -126,8 +138,10 @@ def test_overwrite_requires_confirmation(storage, monkeypatch):
 
 
 def test_load_menu_selects_any_slot(storage, monkeypatch):
+    pygame.display.init()
     pygame.font.init()
-    screen = pygame.Surface((800, 600))
+    pygame.display.set_mode((800, 600))
+    screen = pygame.display.get_surface()
     font = pygame.font.Font(None, 22)
     save_system.save_autosave(state(200))
     save_system.save_manual(3, state(300))

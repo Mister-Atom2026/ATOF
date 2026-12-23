@@ -68,6 +68,11 @@ def delete_manual(slot):
     slot_path(slot).unlink(missing_ok=True)
 
 
+def delete_autosave():
+    """Remove the autosave slot file if it exists."""
+    slot_path(AUTOSAVE).unlink(missing_ok=True)
+
+
 def load_latest():
     """Continue the most recently written valid save, including legacy saves."""
     paths = [slot_path(slot) for slot in (AUTOSAVE, *MANUAL_SLOTS)]
