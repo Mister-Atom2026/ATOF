@@ -98,7 +98,7 @@ engine.configure_audio(APP_SETTINGS)
 
 def load_and_play_menu_music():
     try:
-        pygame.mixer.music.load("6729032246362112.wav")
+        pygame.mixer.music.load("main_theme.wav")
         pygame.mixer.music.play(-1)
         engine.configure_audio(APP_SETTINGS)
     except (pygame.error, OSError):

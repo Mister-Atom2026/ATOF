@@ -326,7 +326,15 @@ def _build_obstacle_mask(col_mask):
         col_mask, _constants.C_WALL, (1, 1, 1, 255)
     )
     dark_blocks.draw(canonical_walls, (0, 0))
-    return dark_blocks
+    # Ignore 1-pixel-thin road dashes/lines via 2x2 morphological opening.
+    wide_h = dark_blocks.overlap_mask(dark_blocks, (-1, 0))
+    wide_2x2 = wide_h.overlap_mask(wide_h, (0, -1))
+    opened = pygame.mask.Mask(dark_blocks.get_size())
+    opened.draw(wide_2x2, (0, 0))
+    opened.draw(wide_2x2, (1, 0))
+    opened.draw(wide_2x2, (0, 1))
+    opened.draw(wide_2x2, (1, 1))
+    return opened
 
 
 def _world_obstacle_mask(col_mask):
@@ -392,6 +400,22 @@ def _pedestrian_overlap(car, car_mask, car_rect, pedestrian):
     return False
 
 
+def _out_of_bounds_overlap(car_mask, rect, mask_w, mask_h):
+    """Return True only if actual car silhouette pixels lie outside map bounds."""
+    if rect.left >= 0 and rect.top >= 0 and rect.right <= mask_w and rect.bottom <= mask_h:
+        return False
+    w, h = car_mask.get_size()
+    x0 = max(0, -rect.left)
+    y0 = max(0, -rect.top)
+    x1 = min(w, mask_w - rect.left)
+    y1 = min(h, mask_h - rect.top)
+    if x1 <= x0 or y1 <= y0:
+        return car_mask.count() > 0
+    in_bounds = pygame.Mask((x1 - x0, y1 - y0), fill=True)
+    inside_count = car_mask.overlap_area(in_bounds, (x0, y0))
+    return inside_count < car_mask.count()
+
+
 def _collision_at_position(car, position, other_cars, col_mask, pedestrians=()):
     candidate_rect = _rotated_car_rect(car, position)
     candidate_mask = _vehicle_mask(car)
@@ -421,22 +445,12 @@ def _collision_at_position(car, position, other_cars, col_mask, pedestrians=()):
         return None, None
     obstacle_mask = _world_obstacle_mask(col_mask)
     mask_w, mask_h = obstacle_mask.get_size()
-    if (
-        candidate_rect.left < 0
-        or candidate_rect.top < 0
-        or candidate_rect.right > mask_w
-        or candidate_rect.bottom > mask_h
-    ):
+    if _out_of_bounds_overlap(candidate_mask, candidate_rect, mask_w, mask_h):
         return "static", None
     overlap = candidate_mask.overlap_area(
         obstacle_mask, (-candidate_rect.left, -candidate_rect.top)
     )
-    collision_area_limit = max(12, round(candidate_mask.count() * 0.10))
-    return (
-        ("static", None)
-        if overlap >= collision_area_limit
-        else (None, None)
-    )
+    return ("static", None) if overlap > 0 else (None, None)
 
 
 def _static_overlap_area(car, position, col_mask):
@@ -444,10 +458,11 @@ def _static_overlap_area(car, position, col_mask):
         return 0
     obstacle_mask = _world_obstacle_mask(col_mask)
     rect = _rotated_car_rect(car, position)
+    car_mask = _vehicle_mask(car)
     mask_w, mask_h = obstacle_mask.get_size()
-    if rect.left < 0 or rect.top < 0 or rect.right > mask_w or rect.bottom > mask_h:
+    if _out_of_bounds_overlap(car_mask, rect, mask_w, mask_h):
         return None
-    return _vehicle_mask(car).overlap_area(
+    return car_mask.overlap_area(
         obstacle_mask, (-rect.left, -rect.top)
     )
 
@@ -633,11 +648,9 @@ def can_move_to(car, position, other_cars, col_mask=None, pedestrians=()):
     movement = destination - start
     steps = max(1, math.ceil(movement.length() / 6.0))
     initial_static_overlap = _static_overlap_area(car, start, col_mask)
-    initial_collision_limit = max(12, round(_vehicle_mask(car).count() * 0.10))
     if (
         movement.length_squared() == 0
-        and initial_static_overlap is not None
-        and initial_static_overlap >= initial_collision_limit
+        and (initial_static_overlap is None or initial_static_overlap > 0)
     ):
         return False
     for step in range(1, steps + 1):

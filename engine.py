@@ -920,6 +920,36 @@ def _actor_turn(angle, target, dt, rate=720.0):
     return (angle + max(-limit, min(limit, difference))) % 360.0
 
 
+def _point_hits_vehicle(pos, vehicle, radius: float = 0.0) -> bool:
+    """Check whether a point/circle overlaps a vehicle's rotated sprite mask."""
+    vpos = getattr(vehicle, "pos", None)
+    if vpos is None:
+        return False
+    pos = pygame.Vector2(pos)
+    mask = traffic._vehicle_mask(vehicle)
+    if mask.count() > 0:
+        rect = traffic._rotated_car_rect(vehicle, vpos)
+        r = max(0, int(round(radius)))
+        if not rect.inflate(r * 2 + 2, r * 2 + 2).collidepoint(round(pos.x), round(pos.y)):
+            return False
+        if r == 0:
+            lx = round(pos.x) - rect.left
+            ly = round(pos.y) - rect.top
+            w, h = mask.get_size()
+            return 0 <= lx < w and 0 <= ly < h and bool(mask.get_at((lx, ly)))
+        circle_mask = _circle_mask_for_radius(r)
+        offset = (round(pos.x) - r - rect.left, round(pos.y) - r - rect.top)
+        return mask.overlap(circle_mask, offset) is not None
+
+    # Fallback to OBB with the correct rotation sign for player vs NPC vehicles.
+    angle = float(getattr(vehicle, "angle", 0))
+    sign = -1.0 if hasattr(vehicle, "target_node") else 1.0
+    local = (pos - pygame.Vector2(vpos)).rotate(sign * angle)
+    dx = max(abs(local.x) - 46.0, 0.0)
+    dy = max(abs(local.y) - 22.0, 0.0)
+    return dx * dx + dy * dy < max(1.0, radius) ** 2
+
+
 def _actor_can_stand(pos, col_mask, vehicles):
     if col_mask is not None:
         x, y = int(pos.x), int(pos.y)
@@ -928,11 +958,7 @@ def _actor_can_stand(pos, col_mask, vehicles):
     for vehicle in vehicles or ():
         if not getattr(vehicle, "is_alive", True):
             continue
-        relative = pos - vehicle.pos
-        angle = math.radians(getattr(vehicle, "angle", 0))
-        x = relative.x * math.cos(angle) + relative.y * math.sin(angle)
-        y = -relative.x * math.sin(angle) + relative.y * math.cos(angle)
-        if abs(x) < 46 and abs(y) < 22:
+        if _point_hits_vehicle(pos, vehicle, radius=0.0):
             return False
     return True
 
@@ -1311,13 +1337,9 @@ class CompanionAI:
             return False
 
     def _check_vehicle_collision(self, pos, vehicle) -> bool:
-        """Match the player's car-collision exactly: 96x48 box, no extra margin."""
+        """Match the player's car-collision mask accurately at any rotation."""
         try:
-            rel = pos - vehicle.pos
-            angle_rad = math.radians(vehicle.angle)
-            local_x = rel.x * math.cos(angle_rad) + rel.y * math.sin(angle_rad)
-            local_y = -rel.x * math.sin(angle_rad) + rel.y * math.cos(angle_rad)
-            return abs(local_x) < 46.0 and abs(local_y) < 22.0
+            return _point_hits_vehicle(pos, vehicle, radius=0.0)
         except Exception:
             return False
 
@@ -5773,6 +5795,43 @@ class Car:
         self.yaw_rate += (target_yaw_rate - self.yaw_rate) * yaw_blend
         self.angle += self.yaw_rate * frame_scale
 
+    def _resolve_rotation_collision(self, prev_angle, col_mask, npc_cars=None):
+        """Prevent body rotation from clipping into walls; gently push out or block angle."""
+        if col_mask is None or self.angle == prev_angle:
+            return
+        overlap = traffic._static_overlap_area(self, self.pos, col_mask)
+        if overlap == 0:
+            return
+
+        # Compute push-out direction away from overlapping wall pixels, then try small offsets.
+        directions = []
+        obstacle_mask = traffic._world_obstacle_mask(col_mask)
+        car_mask = traffic._vehicle_mask(self)
+        rect = traffic._rotated_car_rect(self, self.pos)
+        overlap_mask = car_mask.overlap_mask(obstacle_mask, (-rect.left, -rect.top))
+        if overlap_mask.count() > 0:
+            cx, cy = overlap_mask.centroid()
+            away = pygame.Vector2(rect.width * 0.5 - cx, rect.height * 0.5 - cy)
+            if away.length_squared() > 1e-6:
+                directions.append(away.normalize())
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)):
+            directions.append(pygame.Vector2(dx, dy).normalize())
+
+        for dist in (1.0, 2.0, 4.0, 6.0, 8.0, 10.0):
+            for direction in directions:
+                candidate = self.pos + direction * dist
+                if traffic._static_overlap_area(self, candidate, col_mask) == 0:
+                    collision_type, _ = traffic._collision_at_position(
+                        self, candidate, npc_cars, col_mask
+                    )
+                    if collision_type is None:
+                        self.pos.update(candidate)
+                        return
+
+        # Wedged against obstacle: revert rotation so the car never clips into the wall.
+        self.angle = prev_angle
+        self.yaw_rate = 0.0
+
     def _resolve_collision(
         self, velocity, forward, npc_cars, col_mask, pedestrians=(),
         frame_scale=1.0,
@@ -5976,6 +6035,7 @@ class Car:
                 if self.turn_signal_clear_timer >= 30.0:
                     self.turn_signal_side = 0
                     self.turn_signal_clear_timer = 0.0
+            prev_angle = self.angle
             self._update_steering(
                 left_pressed,
                 right_pressed,
@@ -5983,6 +6043,7 @@ class Car:
                 grip,
                 handbrake_pressed and abs(self.speed) > 0.5,
             )
+            self._resolve_rotation_collision(prev_angle, col_mask, npc_cars)
         active_handbrake = handbrake_pressed and abs(self.speed) > 0.5
         if not active and self.turn_signal_side:
             self.turn_signal_clear_timer += frame_scale

@@ -22,7 +22,7 @@ datas = [(str(ROOT / directory), directory) for directory in DATA_DIRECTORIES]
 # explicitly so the display font always ships with the build.
 datas.append((str(ROOT / "assets" / "fonts" / "tektur"), "assets/fonts/tektur"))
 datas.append((str(ROOT / "static.ttf"), "."))
-datas.append((str(ROOT / "6729032246362112.wav"), "."))
+datas.append((str(ROOT / "main_theme.wav"), "."))
 # Studio logo shown on the splash screens.
 datas.append((str(ROOT / "assets" / "ns_logo.png"), "assets"))
 # Legal documents read from the game (menu: Additional Content → Legal).
