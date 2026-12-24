@@ -10,6 +10,16 @@ AUTOSAVE = "autosave"
 BED_SPAWN = (163, 158)
 
 
+def restore_night_delivery_state(state):
+    """A completed mission loads with Copper at home and outside the world."""
+    if not isinstance(state, dict):
+        state = {}
+    restored = dict(state)
+    if restored.get("done", False) or restored.get("stage") == 5:
+        restored.update(done=True, stage=5, copper_in_house=True)
+    return restored
+
+
 def slot_path(slot):
     if slot == AUTOSAVE:
         return settings_manager.SAVE_SLOTS_DIR / "autosave.json"
@@ -34,7 +44,7 @@ def slot_info(slot):
         "slot": slot,
         "empty": False,
         "money": data.get("money", 0),
-        "mission": data.get("mission_title") or data.get("last_mission") or "Вільний режим",
+        "mission": data.get("mission_title") or data.get("last_mission"),
         "saved_at": data.get("saved_at", ""),
     }
 

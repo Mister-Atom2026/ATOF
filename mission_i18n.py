@@ -8,6 +8,23 @@ language or key is missing.
 
 from __future__ import annotations
 
+MISSION_TITLES = {
+    "Українська": "Нічна доставка",
+    "English": "Night Delivery",
+    "Русский": "Ночная доставка",
+    "Español": "Entrega nocturna",
+    "Deutsch": "Nachtlieferung",
+    "Français": "Livraison nocturne",
+}
+
+
+def localize_mission_title(title, language):
+    """Translate known mission titles stored in older saves."""
+    if isinstance(title, str) and title in MISSION_TITLES.values():
+        return MISSION_TITLES.get(language, title)
+    return title
+
+
 MISSION_TEXT: dict[str, dict[str, str]] = {
     "Українська": {
         # Character names (also used for dialogue speaker banners)

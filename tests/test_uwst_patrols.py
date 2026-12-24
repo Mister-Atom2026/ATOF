@@ -4,6 +4,8 @@ import night_delivery
 
 
 def test_ambush_real_officer_passes_stage():
+    pygame.init()
+    pygame.display.set_mode((1, 1))
     mission = night_delivery.NightDeliveryMission(
         copper_sprite=pygame.Surface((16, 16)), bandit_factory=engine.HostileOfficer,
         create_projectile=engine.create_projectile, game_font=None, small_font=None,
@@ -19,6 +21,9 @@ def test_ambush_real_officer_passes_stage():
     mission.update(1, **args)
     assert mission.bandits[0].ai_state == "combat"
     mission.bandits[0].is_alive = False
+    mission.update(1, **args)
+    assert mission._copper_waiting_for_player
+    player.pos.update(mission.copper_pos)
     mission.update(1, **args)
     while mission.dialogue:
         mission._advance_dialogue()

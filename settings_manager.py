@@ -74,7 +74,7 @@ _VEHICLE_CLASSES = {"sport", "stolen-sedan", "stolen-police"}
 def _bounded_int(value, default, minimum, maximum):
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         number = default
     return max(minimum, min(maximum, number))
 
@@ -82,7 +82,10 @@ def _bounded_int(value, default, minimum, maximum):
 def _finite_number(value, default=0.0, minimum=0.0, maximum=1_000_000_000.0):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return default
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        return default
     if not math.isfinite(number):
         return default
     return max(minimum, min(maximum, number))
@@ -195,7 +198,7 @@ def _normalize_statistics(values: dict) -> dict[str, int | float | str]:
 def load_game_save(path=None):
     try:
         values = json.loads((path or GAME_SAVE_PATH).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError, UnicodeError):
         return None
     if not isinstance(values, dict):
         return None
@@ -215,7 +218,12 @@ def load_game_save(path=None):
     ):
         house_x, house_y = 163.0, 158.0
     required_positions = (player.get("x"), player.get("y"), car.get("x"), car.get("y"))
-    if any(not isinstance(value, (int, float)) or not math.isfinite(value) for value in required_positions):
+    if any(
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or _finite_number(value, default=None, minimum=-1e9) is None
+        for value in required_positions
+    ):
         return None
 
     treasures = values.get("collected_treasures", [])
@@ -333,11 +341,13 @@ def load_game_save(path=None):
         "night_delivery": {
             "done": bool(night_delivery.get("done", False)),
             "stage": _bounded_int(night_delivery.get("stage", 0), 0, 0, 5),
+            "copper_in_house": bool(night_delivery.get("copper_in_house", False)),
         },
     }
 
 
 def save_game_save(game_state):
+    GAME_SAVE_PATH.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = GAME_SAVE_PATH.with_suffix(".json.tmp")
     temporary_path.write_text(
         json.dumps(game_state, ensure_ascii=False, indent=2) + "\n",
@@ -358,7 +368,7 @@ def load_save_slot(slot_index: int):
     try:
         slot_path = get_save_slot_path(slot_index)
         values = json.loads(slot_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError, UnicodeError):
         return None
     if not isinstance(values, dict):
         return None
@@ -368,6 +378,7 @@ def load_save_slot(slot_index: int):
 def save_to_slot(slot_index: int, game_state: dict):
     """Save game state to a specific slot."""
     slot_path = get_save_slot_path(slot_index)
+    slot_path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = slot_path.with_suffix(".json.tmp")
     temporary_path.write_text(
         json.dumps(game_state, ensure_ascii=False, indent=2) + "\n",
@@ -427,7 +438,7 @@ def _normalize_settings(values):
 def load_settings():
     try:
         values = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError, UnicodeError):
         values = {}
     return _normalize_settings(values)
 

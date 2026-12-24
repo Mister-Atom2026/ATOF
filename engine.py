@@ -7026,6 +7026,7 @@ def save_slot_menu(screen, font, small_font, settings=None, trans_dict=None,
                    *, load_mode=False):
     """Select a manual save or load an existing save. Autosave is read-only."""
     import save_system
+    from mission_i18n import localize_mission_title
 
     pygame.mouse.set_visible(True)
     selected = 0 if load_mode else 1
@@ -7035,6 +7036,10 @@ def save_slot_menu(screen, font, small_font, settings=None, trans_dict=None,
     title_font = _cached_ui_font(None, 30, bold=True)
     body_font = _cached_ui_font(None, 21, weight="semibold")
     detail_font = _cached_ui_font(None, 16)
+    language_index = (settings or {}).get("lang_idx", 0)
+    if not isinstance(language_index, int) or not 0 <= language_index < len(SUPPORTED_LANGUAGES):
+        language_index = 0
+    labels = _engine_ui.save_menu_labels(SUPPORTED_LANGUAGES[language_index])
     while True:
         slots = save_system.list_slots()
         panel, rows = _save_menu_layout(screen.get_size())
@@ -7108,9 +7113,10 @@ def save_slot_menu(screen, font, small_font, settings=None, trans_dict=None,
         pygame.draw.rect(screen, (55, 30, 18), panel.inflate(-8, -8), 1, border_radius=8)
         # top accent line
         pygame.draw.line(screen, (255, 140, 70), (panel.x + 18, panel.y + 48), (panel.right - 18, panel.y + 48), 1)
-        heading = title_font.render("ЗАВАНТАЖЕННЯ ГРИ" if load_mode else "ЗБЕРЕЖЕННЯ ГРИ", True, (245, 242, 238))
+        heading = _engine_ui.render_fitted(title_font, labels["load_title" if load_mode else "save_title"].upper(),
+                                            (245, 242, 238), panel.width - 180)
         screen.blit(heading, (panel.x + 20, panel.y + 12))
-        accent = detail_font.render("ATOF // SAVE SYSTEM", True, (255, 150, 90))
+        accent = detail_font.render("ATOF", True, (255, 150, 90))
         screen.blit(accent, (panel.right - accent.get_width() - 20, panel.y + 24))
 
         for i, (row, slot) in enumerate(zip(rows, slots)):
@@ -7121,9 +7127,10 @@ def save_slot_menu(screen, font, small_font, settings=None, trans_dict=None,
             if selected_row:
                 pygame.draw.rect(screen, (212, 91, 18), (row.x, row.y + 4, 4, row.height - 8), border_radius=2)
                 pygame.draw.rect(screen, (255, 140, 70), (row.x + 1, row.y + 6, 2, row.height - 12), border_radius=2)
-            label = "АВТОЗБЕРЕЖЕННЯ" if i == 0 else f"СЛОТ {i}"
+            label = (labels["auto"] if i == 0 else f'{labels["slot"]} {i}').upper()
             label_color = (255, 186, 140) if (selected_row and i == 0) else ((245, 242, 238) if selected_row else (210, 216, 226))
-            label_surf = detail_font.render(label, True, label_color)
+            label_surf = _engine_ui.render_fitted(detail_font, label, label_color,
+                                                   min(172, row.width // 3) - (28 if i == 0 else 14))
             if i == 0:
                 lock = pygame.Rect(row.x + 10, row.centery - 2, 10, 9)
                 pygame.draw.arc(screen, (255, 150, 90), (lock.x + 2, lock.y - 7, 6, 10), 0, math.pi, 2)
@@ -7132,12 +7139,14 @@ def save_slot_menu(screen, font, small_font, settings=None, trans_dict=None,
             center_x = row.x + min(200, row.width // 3)
             right_width = min(170, row.width // 3)
             if slot["empty"]:
-                detail = detail_font.render("— ПОРОЖНІЙ СЛОТ —", True, (120, 128, 142))
+                detail = _engine_ui.render_fitted(detail_font, labels["empty"], (120, 128, 142),
+                                                   max(40, row.width - right_width - (center_x - row.x) - 16))
                 detail_x = center_x + max(0, (row.right - right_width - center_x - detail.get_width()) // 2)
                 screen.blit(detail, (detail_x, row.centery - detail.get_height() // 2))
             else:
                 avail_w = max(40, row.right - right_width - center_x - 16)
-                mission = _fit_save_text(body_font, slot["mission"], avail_w)
+                mission_title = localize_mission_title(slot["mission"], SUPPORTED_LANGUAGES[language_index])
+                mission = _fit_save_text(body_font, mission_title or labels["free"], avail_w)
                 detail = body_font.render(mission, True, (242, 244, 248))
                 detail_x = center_x + max(0, (avail_w - detail.get_width()) // 2)
                 screen.blit(detail, (detail_x, row.centery - detail.get_height() // 2))
@@ -7155,11 +7164,11 @@ def save_slot_menu(screen, font, small_font, settings=None, trans_dict=None,
         footer = pygame.Rect(panel.x + 16, panel.bottom - 42, panel.width - 32, 30)
         pygame.draw.rect(screen, (16, 18, 24), footer, border_radius=6)
         pygame.draw.rect(screen, (60, 34, 22), footer, 1, border_radius=6)
-        auto_hint = "  [X] Очистити авто" if (slots and not slots[0]["empty"]) else ""
+        auto_hint = f'  [X] {labels["clear_auto"]}' if (slots and not slots[0]["empty"]) else ""
         if load_mode:
-            legend = f"[↑/↓] Вибір  [Enter] Завантажити{auto_hint}  [Esc] Назад"
+            legend = f'[↑/↓] {labels["choose"]}  [Enter] {labels["load"]}{auto_hint}  [Esc] {labels["back"]}'
         else:
-            legend = f"[↑/↓] Вибір  [Enter] Зберегти  [X/Del] Видалити{auto_hint}  [Esc] Назад"
+            legend = f'[↑/↓] {labels["choose"]}  [Enter] {labels["save"]}  [X/Del] {labels["delete"]}{auto_hint}  [Esc] {labels["back"]}'
         legend = _fit_save_text(detail_font, legend, footer.width - 16)
         hint = detail_font.render(legend, True, (210, 190, 175))
         screen.blit(hint, (footer.x + 8, footer.centery - hint.get_height() // 2))
@@ -7169,11 +7178,11 @@ def save_slot_menu(screen, font, small_font, settings=None, trans_dict=None,
             screen.blit(dim, panel.topleft)
             action, slot = confirmation
             if action == "delete_autosave":
-                message = "Видалити автозбереження?"
+                message = labels["confirm_auto"]
             elif action == "delete":
-                message = f"Видалити збереження зі Слота #{slot}?"
+                message = labels["confirm_delete"].format(slot=slot)
             else:
-                message = f"Перезаписати збереження у Слот #{slot}?"
+                message = labels["confirm_overwrite"].format(slot=slot)
             dialog = pygame.Rect(0, 0, min(panel.width - 28, 500), 100)
             dialog.center = panel.center
             pygame.draw.rect(screen, (14, 16, 22), dialog, border_radius=8)
@@ -7181,9 +7190,9 @@ def save_slot_menu(screen, font, small_font, settings=None, trans_dict=None,
             pygame.draw.rect(screen, (70, 35, 18), dialog.inflate(-6, -6), 1, border_radius=6)
             for value, y, color in (
                 (message, dialog.y + 18, (242, 244, 248)),
-                ("[Enter] Так    [Esc] Ні", dialog.y + 56, (255, 176, 120)),
+                (f'[Enter] {labels["yes"]}    [Esc] {labels["no"]}', dialog.y + 56, (255, 176, 120)),
             ):
-                surface = body_font.render(value, True, color)
+                surface = _engine_ui.render_fitted(body_font, value, color, dialog.width - 20)
                 screen.blit(surface, surface.get_rect(midtop=(dialog.centerx, y)))
         pygame.display.flip()
         clock.tick(FPS)
@@ -7662,25 +7671,18 @@ def settings_sub_menu(screen, font, settings, trans_dict, languages, controls=No
     while True:
         language = languages[settings["lang_idx"]]
         text = trans_dict.get(language, {})
-        autosave_on = settings.get("autosave_enabled", True)
-        autosave_label = "Автозбереження" if str(language).lower().startswith("uk") else "Autosave"
-        autosave_state = ("УВІМК" if autosave_on else "ВИМК") if str(language).lower().startswith("uk") else ("ON" if autosave_on else "OFF")
+        autosave_option = _engine_ui.autosave_label(language, settings.get("autosave_enabled", True))
         options = [
             text.get("volume", "Volume"),
             f'{text.get("lang", "Language")}: < {language} >',
             text.get("controls", "Controls"),
             text.get("video", "Video"),
-            f"{autosave_label}: < {autosave_state} >",
+            autosave_option,
             text.get("back", "Back"),
         ]
         screen.fill((20, 20, 20))
         screen_width, screen_height = screen.get_size()
-        row_width = min(900, screen_width - 80)
-        row_x = (screen_width - row_width) // 2
-        rects = [
-            pygame.Rect(row_x, screen_height // 2 - 130 + index * 100, row_width, 70)
-            for index in range(len(options))
-        ]
+        rects = _engine_ui.menu_rows((screen_width, screen_height), len(options))
         mouse_pos = pygame.mouse.get_pos()
 
         for event in pygame.event.get():
@@ -7794,7 +7796,7 @@ def settings_sub_menu(screen, font, settings, trans_dict, languages, controls=No
                 selected_index = index
                 last_hovered = index
             color = (212, 91, 18) if index == selected_index else (255, 255, 255)
-            rendered = font.render(option, True, color)
+            rendered = _engine_ui.render_fitted(font, option, color, rects[index].width - 20)
             screen.blit(rendered, rendered.get_rect(center=rects[index].center))
         if not any(rect.collidepoint(mouse_pos) for rect in rects):
             last_hovered = None
@@ -9876,6 +9878,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
     )
     if not isinstance(saved_night_delivery, dict):
         saved_night_delivery = {}
+    saved_night_delivery = save_system.restore_night_delivery_state(saved_night_delivery)
     copper_sprite = pygame.transform.scale(
         load_image("characters/copper.png", alpha=True), (16, 16)
     )
@@ -9894,7 +9897,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
         navigator=WorldNavigator(),
         companion=CompanionAI(_constants.NIGHT_DELIVERY_COPPER_POS),
         language_provider=lambda: SUPPORTED_LANGUAGES[settings.get("lang_idx", 1)],
-        copper_in_house=bool(saved_night_delivery.get("copper_in_house", False)),
+        copper_in_house=tutorial_mode or bool(saved_night_delivery.get("copper_in_house", False)),
     )
 
     night_delivery.companion_enabled = not tutorial_mode
@@ -12281,7 +12284,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
             handle_surface_footsteps(keys, in_car, game_state, atom.pos, col_mask, step_sounds, foot_chan)
             handle_car_audio(car, in_car, car_sfx, engine_chan, crash_chan)
             update_combat(frame_scale)
-            if night_delivery.companion_active:
+            if night_delivery.companion_active and not night_delivery.done:
                 night_delivery.companion.change_scene("CITY", atom.pos if not in_car else car.pos, col_mask)
             night_delivery.update(
                 frame_scale,
@@ -12356,9 +12359,10 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
                 off_y += random.uniform(-shake, shake)
         elif game_state == "HOUSE" and not scene_transition.active:
             if not fridge_menu_open:
-                house_actors = (night_delivery.companion,) if night_delivery.companion_active else ()
+                companion_indoors = night_delivery.companion_follows_indoors
+                house_actors = (night_delivery.companion,) if companion_indoors else ()
                 atom_h.update(keys, house_collision, frame_scale, actors=house_actors)
-                if night_delivery.companion_active:
+                if companion_indoors:
                     companion = night_delivery.companion
                     companion.change_scene("HOUSE", atom_h.pos, house_collision)
                     companion.update(frame_scale / 60.0, atom_h, None, False,
@@ -12662,7 +12666,10 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
                         track=radio.track_name,
                     ).split("|", 1)[0].strip()
                     status_surf = small_font.render(radio_status, True, (238, 164, 47))
-                    hint_surf = small_font.render("4  on/off   5  next", True, (170, 180, 195))
+                    hint_surf = small_font.render(
+                        _engine_ui.RADIO_HINTS.get(current_lang_name, _engine_ui.RADIO_HINTS["English"]),
+                        True, (170, 180, 195),
+                    )
                     plate = _radio_panel_rect(
                         screen.get_width(), status_surf.get_size(), hint_surf.get_size()
                     )
@@ -12687,7 +12694,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
             def draw_house_background():
                 draw_house_scene(
                     screen, active_house_visual, house_info, atom_h, small_font, t,
-                    companion=night_delivery.companion if night_delivery.companion_active else None,
+                    companion=night_delivery.companion if night_delivery.companion_follows_indoors else None,
                 )
                 if "uzi" not in weapons.weapon_pickups:
                     cam_x, cam_y, _scaled = interior_camera(

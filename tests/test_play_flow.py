@@ -13,6 +13,10 @@ class PlayFlowTests(unittest.TestCase):
     def setUp(self):
         self.previous_language = main.APP_SETTINGS["lang_idx"]
         main.APP_SETTINGS["lang_idx"] = engine.SUPPORTED_LANGUAGES.index("English")
+        for target, result in (("save_system.list_slots", []), ("save_system.load_latest", None)):
+            patcher = patch(target, return_value=result)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def tearDown(self):
         main.APP_SETTINGS["lang_idx"] = self.previous_language

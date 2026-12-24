@@ -38,6 +38,8 @@ def test_mission_draws_copper_with_atom_rotation(heading):
     pygame.draw.circle(sprite, (255, 255, 255), (8, 12), 2)
     mission = night_delivery.NightDeliveryMission.__new__(night_delivery.NightDeliveryMission)
     mission.done = False
+    mission.copper_in_house = False
+    mission._copper_waiting_for_player = False
     mission._companion = companion
     mission.copper_sprite = sprite
     mission.bandits = []

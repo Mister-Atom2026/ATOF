@@ -1,57 +1,30 @@
-import pytest
 import pygame
+from types import SimpleNamespace
+
 import engine
 
-@pytest.fixture(autouse=True)
-def init_pygame():
-    pygame.init()
+
+def test_player_status_renders():
     pygame.font.init()
-
-def test_draw_gta56_top_right_hud_renders_without_error():
     screen = pygame.Surface((800, 600))
-    engine.draw_gta56_top_right_hud(
-        screen,
-        money=1500,
-        weapon_name="pistol",
-        ammo=7,
-        reserve_ammo=30,
-        wanted_level=3,
-        fine=100,
-        bribe_cost=200,
-        notice="POLICE SEARCHING",
-    )
-    # Cash text is rendered around sw - 24 = 776
-    assert screen.get_at((750, 30)) != (0, 0, 0, 255)
+    engine.draw_player_status(screen, None, 7, 30, 3, {})
+    assert pygame.mask.from_threshold(screen, (0, 0, 0), (1, 1, 1)).count() < 800 * 600
 
-def test_draw_gta56_minimap_renders_without_error():
+
+def test_minimap_renders():
+    pygame.font.init()
     screen = pygame.Surface((800, 600))
-    bg_img = pygame.Surface((1000, 1000))
-    bg_img.fill((40, 60, 40))
+    background = pygame.Surface((1000, 1000))
+    background.fill((40, 60, 40))
+    target = SimpleNamespace(pos=pygame.Vector2(500, 500), angle=0)
+    engine.draw_gta_minimap(screen, background, target, 1000, 1000, hunger=80, health=90)
+    assert screen.get_at((670, 470)) != (0, 0, 0, 255)
 
-    class DummyTarget:
-        pos = pygame.Vector2(500, 500)
 
-    engine.draw_gta56_minimap(
-        screen,
-        bg_img,
-        DummyTarget(),
-        world_w=1000,
-        world_h=1000,
-        hunger=80.0,
-        health=90.0,
-        wanted_level=2,
-    )
-    # Check that bottom-left area around (40, 500) has rendered minimap content
-    assert screen.get_at((40, 500)) != (0, 0, 0, 255)
-
-def test_draw_gta56_speedometer_renders_without_error():
+def test_speedometer_renders():
+    pygame.font.init()
     screen = pygame.Surface((800, 600))
-
-    class DummyCar:
-        speed = 10.0
-        health = 80.0
-        max_health = 100.0
-
-    engine.draw_gta56_speedometer(DummyCar(), screen)
-    # Check bottom-right area around (700, 550)
-    assert screen.get_at((700, 550)) != (0, 0, 0, 255)
+    car = SimpleNamespace(speed=10, health=80, max_health=100, ui_radius=45,
+                          ui_font=pygame.font.Font(None, 16))
+    engine.Car.draw_speedometer(car, screen)
+    assert pygame.mask.from_threshold(screen, (0, 0, 0), (1, 1, 1)).count() < 800 * 600

@@ -148,6 +148,7 @@ class NightDeliveryMission:
         self.dialogue: tuple[tuple[str, str, str], ...] | None = None
         self.dialogue_index = 0
         self._dialogue_kind: str | None = None
+        self._dialogue_line_started = 0
         self.bandits: list[object] = []
         self.bandit_spawn_center = pygame.Vector2(
             constants.NIGHT_DELIVERY_BANDIT_SPAWN_CENTER
@@ -186,7 +187,26 @@ class NightDeliveryMission:
 
     @property
     def companion_active(self) -> bool:
-        return self.companion_enabled and self.stage != self.STAGE_NOT_STARTED
+        return (
+            self.companion_enabled
+            and self.stage != self.STAGE_NOT_STARTED
+            and not self.copper_in_house
+        )
+
+    @property
+    def companion_follows_indoors(self) -> bool:
+        """Only the active mission may bring Copper into the player's house."""
+        return self.companion_active and not self.done
+
+    def _finish_copper_return(self) -> None:
+        """Remove Copper from the world once she reaches the house."""
+        self.copper_returning_home = False
+        self.copper_in_house = True
+        if self.companion is not None:
+            self.companion.in_car = False
+            self.companion._prev_in_car = False
+            self.companion._gps_override_active = False
+            self.companion._is_waiting_for_player = False
 
     @property
     def copper_pos(self) -> pygame.Vector2:
@@ -273,9 +293,11 @@ class NightDeliveryMission:
         self._dialogue_kind = kind
         self.dialogue = tuple(lines)
         self.dialogue_index = 0
+        self._dialogue_line_started = pygame.time.get_ticks()
 
     def _advance_dialogue(self) -> None:
         self.dialogue_index += 1
+        self._dialogue_line_started = pygame.time.get_ticks()
         if self.dialogue_index < len(self.dialogue or ()):
             return
         finished_kind = self._dialogue_kind
@@ -531,8 +553,8 @@ class NightDeliveryMission:
             pygame.Vector2(constants.NIGHT_DELIVERY_HOUSE_ENTRY_POS),
         )
         if self.copper_home_stage >= len(waypoints):
-            self.copper_returning_home = False
-            self.copper_in_house = True
+            self._finish_copper_return()
+            return
             return
         target = waypoints[self.copper_home_stage]
         prev_pos = pygame.Vector2(self.copper_pos)
@@ -553,8 +575,7 @@ class NightDeliveryMission:
         if self.copper_pos.distance_to(target) <= 16.0:
             self.copper_home_stage += 1
             if self.copper_home_stage >= len(waypoints):
-                self.copper_returning_home = False
-                self.copper_in_house = True
+                self._finish_copper_return()
 
     def _update_copper_ai(
         self,
@@ -988,11 +1009,27 @@ class NightDeliveryMission:
         speaker_name = self._character_name(speaker).upper()
         header = self.title_font.render(speaker_name, True, (212, 91, 18))
         screen.blit(header, (text_x, panel.y + 16))
-        lines = _wrap(text, self.game_font, panel.width - 190)
-        for index, line in enumerate(lines[:3]):
-            screen.blit(
-                self.game_font.render(line, True, (245, 248, 252)),
-                (text_x, panel.y + 62 + index * 32),
+        lines = _wrap(text, self.game_font, max(1, panel.width - 190))
+        elapsed = max(0, pygame.time.get_ticks() - self._dialogue_line_started)
+        remaining = int(elapsed * 0.035)
+        line_height = self.game_font.get_linesize()
+        text_area = pygame.Surface(
+            (max(1, panel.width - 190), max(1, line_height * len(lines))),
+            pygame.SRCALPHA,
+        )
+        for index, line in enumerate(lines):
+            if remaining <= 0:
+                break
+            visible = line[:remaining]
+            text_area.blit(self.game_font.render(visible, True, (245, 248, 252)),
+                           (0, index * line_height))
+            remaining -= len(line) + 1
+        available_height = max(1, panel.height - 94)
+        if text_area.get_height() > available_height:
+            ratio = available_height / text_area.get_height()
+            text_area = pygame.transform.smoothscale(
+                text_area, (max(1, round(text_area.get_width() * ratio)), available_height)
             )
+        screen.blit(text_area, (text_x, panel.y + 62))
         hint = self.small_font.render(self._tr("hint_continue"), True, (170, 180, 195))
         screen.blit(hint, (panel.right - hint.get_width() - 18, panel.bottom - 24))

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pygame
 
+import engine_ui
 from settings_manager import load_settings, load_statistics, save_settings
 
 import constants
@@ -557,19 +558,20 @@ def draw_logo():
 
 
 def get_menu_rects(options):
-    screen_height = screen.get_height()
-    step = min(100, max(76, (screen_height - 190) // max(1, len(options))))
-    first_y = max(180, (screen_height - (step * (len(options) - 1) + 70)) // 2)
-    return [pygame.Rect(50, first_y + index * step, 700, 70) for index, _ in enumerate(options)]
+    rows = engine_ui.menu_rows(screen.get_size(), len(options), top=145, bottom=60)
+    for row in rows:
+        row.x = min(50, max(0, screen.get_width() - 1))
+        row.width = max(1, min(700, screen.get_width() - row.x - 20))
+    return rows
 
 
 def get_menu_hitboxes(options, layout_rects):
     """Create click targets around the visible menu labels, not arbitrary rows."""
     hitboxes = []
     for option, layout_rect in zip(options, layout_rects):
-        label_rect = menu_font.render(option, True, COLOR_WHITE).get_rect(
-            topleft=(50, layout_rect.y)
-        )
+        label_rect = engine_ui.render_fitted(
+            menu_font, option, COLOR_WHITE, layout_rect.width
+        ).get_rect(topleft=layout_rect.topleft)
         hitboxes.append(label_rect.inflate(32, 24).move(0, -18))
     return hitboxes
 
@@ -880,8 +882,8 @@ def main():
             for index, option in enumerate(options):
                 highlighted = hitboxes[index].collidepoint(mouse_pos) or index == selected_index
                 color = COLOR_ORANGE if highlighted else COLOR_WHITE
-                rendered = menu_font.render(option, True, color)
-                screen.blit(rendered, (50, rects[index].y))
+                rendered = engine_ui.render_fitted(menu_font, option, color, rects[index].width)
+                screen.blit(rendered, rects[index].topleft)
 
             update_version = _UPDATE_CHECKER.available_version()
             update_rect = None

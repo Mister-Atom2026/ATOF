@@ -29,12 +29,12 @@ def test_companion_stops_inside_hysteresis_band():
     navigator = WorldNavigator()
     companion.update(1 / 60, atom, None, False, navigator, None)
     assert companion._state == companion.STATE_FOLLOW
-    atom.pos.update(160, 100)
+    atom.pos.update(150, 100)
     previous = companion.pos.copy()
     companion.update(1 / 60, atom, None, False, navigator, None)
     assert companion._state == companion.STATE_IDLE
     assert companion.pos == previous
     assert companion.velocity.length_squared() == 0
-    atom.pos.update(190, 100)
+    atom.pos.update(175, 100)
     companion.update(1 / 60, atom, None, False, navigator, None)
     assert companion.pos == previous

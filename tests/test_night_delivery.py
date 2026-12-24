@@ -350,7 +350,7 @@ class NightDeliveryTests(unittest.TestCase):
             with patch.object(settings_manager, "GAME_SAVE_PATH", path):
                 loaded = settings_manager.load_game_save()
         self.assertEqual(
-            loaded["night_delivery"], {"done": True, "stage": 5}
+            loaded["night_delivery"], {"done": True, "stage": 5, "copper_in_house": False}
         )
 
 

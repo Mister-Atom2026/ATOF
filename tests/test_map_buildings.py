@@ -14,6 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pytest
 from PIL import Image
 
 REPO = Path(__file__).resolve().parents[1]
@@ -21,6 +22,9 @@ WORLD = REPO / "world"
 WORK_MAP = WORLD / "vyshneve_map_normal.png"
 BACKUP_MAP = WORLD / "vyshneve_map_normal_orig_backup.png"
 COLLISION = WORLD / "vyshneve_collision.png"
+requires_backup = pytest.mark.skipif(
+    not BACKUP_MAP.is_file(), reason="Optional map backup is absent"
+)
 
 GREY = (127, 127, 127)
 BROWN = (185, 122, 87)
@@ -73,6 +77,7 @@ def _building_zones(backup: np.ndarray):
     return zones, rects
 
 
+@requires_backup
 def test_backup_keeps_placeholders():
     """Бекап недоторканий — на ньому ще є сирі/коричені плейсхолери будинків."""
     arr = _load_rgb(BACKUP_MAP)
@@ -80,6 +85,7 @@ def test_backup_keeps_placeholders():
     assert _count_color(arr, BROWN) > 0, "Бекап не містить коричневих плейсхолерів"
 
 
+@requires_backup
 def test_buildings_filled_on_work_map():
     """Кожен великий плейсхолер-будинок бекапу заповнено текстою (змінився)."""
     work = _load_rgb(WORK_MAP)
@@ -98,6 +104,7 @@ def test_buildings_filled_on_work_map():
         )
 
 
+@requires_backup
 def test_roads_not_shifted_outside_buildings():
     """Дорожній ма스크 збігається з бекапом поза зонами будинків (не зсунувся)."""
     work = _load_rgb(WORK_MAP)
@@ -121,6 +128,7 @@ def test_collision_mask_unchanged():
     assert red > 0, "Колізійна маска порожня/пошкоджена"
 
 
+@requires_backup
 def test_work_map_changes_only_in_building_zones():
     """Різниця між робочою картою і бекапом лише в зонах будинків."""
     work = _load_rgb(WORK_MAP)
