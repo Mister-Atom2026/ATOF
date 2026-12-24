@@ -1149,37 +1149,27 @@ class CompanionAI:
         self.turn_rate = self.TURN_RATE
         self.aim_angle = 0.0      # separate aim angle for combat
 
-    def eject_from_car(self, exit_pos) -> None:
-        """Force the companion out of a parked/stored car at exit_pos."""
-        if not self.in_car:
-            return
-        self.in_car = False
-        self._prev_in_car = False
-        self.state = self.STATE_IDLE
-        self.velocity.update(0, 0)
-        self.pos.update(exit_pos)
-        
         # Breadcrumbs trail (deque for O(1) append/pop)
         self._player_trail: collections.deque[pygame.Vector2] = collections.deque(maxlen=self.TRAIL_MAX_POINTS)
         self._last_trail_pos: pygame.Vector2 | None = None
-        
+
         # Car entry state
         self._player_entered_car = False
         self._target_car = None
-        
+
         # State machine
         self._state = self.STATE_IDLE
         self._prev_state = self.STATE_IDLE
-        
+
         # Distance warning / GPS override state
         self._is_waiting_for_player = False
         self._gps_override_active = False
-        
+
         # Combat assist state
         self._combat_target: pygame.Vector2 | None = None
         self._combat_cooldown = 0.0
         self._last_shot_time = 0.0
-        
+
         # Load sprite
         self.original_image: pygame.Surface | None = None
         self.image: pygame.Surface | None = None
@@ -1202,6 +1192,25 @@ class CompanionAI:
         self._step_aside_remaining = pygame.Vector2(0, 0)
         self._player_was_close: bool = False
         self._rng = random.Random()
+
+    def eject_from_car(self, exit_pos) -> None:
+        """Force the companion out of a parked/stored car at exit_pos."""
+        if not self.in_car:
+            return
+        self.in_car = False
+        self._prev_in_car = False
+        self._state = self.STATE_IDLE
+        self._prev_state = self.STATE_IDLE
+        self.velocity.update(0, 0)
+        self.pos.update(exit_pos)
+        self._player_trail.clear()
+        self._last_trail_pos = None
+        self._is_waiting_for_player = False
+        self._gps_override_active = False
+        self._combat_target = None
+        self._combat_cooldown = 0.0
+        self._player_entered_car = False
+        self._target_car = None
 
     def _build_base_hitbox_surface(self) -> None:
         """Crop Copper's sprite to its opaque silhouette (or narrow oval fallback)."""

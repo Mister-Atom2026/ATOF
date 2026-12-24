@@ -30,6 +30,13 @@ def test_ambush_updates_real_officer_and_advances():
         1, atom=player, car=car, in_car=False, wanted=wanted,
         projectiles=[], weapons=None, col_mask=mask,
     )
+    assert mission.dialogue is None
+    assert mission._copper_waiting_for_player
+    player.pos.update(mission.copper_pos)
+    mission.update(
+        1, atom=player, car=car, in_car=False, wanted=wanted,
+        projectiles=[], weapons=None, col_mask=mask,
+    )
     assert mission.dialogue is not None
     for _ in range(len(mission.dialogue)):
         mission._advance_dialogue()

@@ -161,7 +161,7 @@ class NightDeliveryTests(unittest.TestCase):
         self.assertTrue(mission.uzi_taken)
         self.assertEqual(mission.stage, mission.STAGE_DRIVE)
 
-        car = SimpleNamespace(pos=pygame.Vector2(constants.NIGHT_DELIVERY_ROADSIDE_POS))
+        car = SimpleNamespace(pos=pygame.Vector2(constants.NIGHT_DELIVERY_ROADSIDE_POS), angle=0)
         atom = SimpleNamespace(pos=pygame.Vector2(0, 0))
         wanted = SimpleNamespace(level=0, clear=lambda: setattr(wanted, "level", 0))
         weapons = SimpleNamespace(
@@ -177,6 +177,17 @@ class NightDeliveryTests(unittest.TestCase):
 
         for bandit in mission.bandits:
             bandit.take_damage(999)
+        mission.update(
+            1.0, atom=atom, car=car, in_car=False, wanted=wanted,
+            projectiles=projectiles, weapons=weapons,
+        )
+        self.assertIsNone(mission.dialogue)
+        self.assertTrue(mission._copper_waiting_for_player)
+        self.assertIn(
+            "mission.night_delivery.copper.cover",
+            [marker.id for marker in mission.markers()],
+        )
+        atom.pos.update(mission.copper_pos)
         mission.update(
             1.0, atom=atom, car=car, in_car=False, wanted=wanted,
             projectiles=projectiles, weapons=weapons,
@@ -312,10 +323,9 @@ class NightDeliveryTests(unittest.TestCase):
         self.assertLessEqual(position.distance_to(goal), 24.0)
         self.assertTrue(mission._can_stand(position, mask))
 
-    def test_house_texture_has_no_baked_copper(self):
+    def test_house_texture_uses_baked_copper_when_copper_is_home(self):
         source = open("engine.py", encoding="utf-8").read()
-        self.assertIn('load_image("ch_home/hm_non_cuper.png")', source)
-        self.assertNotIn('load_image("ch_home/hm.png")', source)
+        self.assertIn('load_image("ch_home/hm.png")', source)
 
     def test_uzi_display_scale_and_offset(self):
         self.assertEqual(engine.HOUSE_UZI_TABLE_SCALE, 2.5)

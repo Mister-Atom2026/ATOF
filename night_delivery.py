@@ -92,6 +92,8 @@ class NightDeliveryMission:
     """Машина станів місії «Нічна доставка», керована з engine.run_open_world."""
 
     BANDIT_TRIGGER_DISTANCE = 250.0
+    COPPER_COVER_DISTANCE = 64.0
+    COPPER_APPROACH_RADIUS = 50.0
 
     STAGE_NOT_STARTED = 0
     STAGE_PICKUP_UZI = 1
@@ -161,6 +163,8 @@ class NightDeliveryMission:
         self._bandits_prepared = False
         self.uzi_taken = False
         self._ambush_cleared = False
+        self._copper_cover_pos: pygame.Vector2 | None = None
+        self._copper_waiting_for_player = False
         self._pending_reward = False
         self._portraits: dict[tuple[str, str], pygame.Surface] = {}
 
@@ -314,9 +318,9 @@ class NightDeliveryMission:
         if self.done or game_state != "CITY":
             return False
         if self.dialogue is not None:
+            # Only Enter / Numpad Enter advances or skips story dialogue.
             if event.type == pygame.KEYDOWN and event.key in (
-                pygame.K_e, pygame.K_f, pygame.K_RETURN,
-                pygame.K_KP_ENTER, pygame.K_SPACE, pygame.K_ESCAPE,
+                pygame.K_RETURN, pygame.K_KP_ENTER,
             ):
                 self._advance_dialogue()
             return True
@@ -364,7 +368,13 @@ class NightDeliveryMission:
 
         # Copper is a companion only after the mission has started. Before the
         # intro dialogue she waits at the garage so her map marker stays put.
-        if self.stage != self.STAGE_NOT_STARTED:
+        # During the ambush (and while the player is coming to collect her after
+        # the fight) she stays in cover instead of running alongside the player.
+        if self.stage == self.STAGE_AMBUSH:
+            self._update_copper_cover(
+                dt, atom, car, in_car, col_mask, bandit_obstacles, player_pos
+            )
+        elif self.stage != self.STAGE_NOT_STARTED:
             self._update_copper_ai(dt / 60.0, atom, car, in_car, col_mask, npc_cars, self.bandits)
 
         if self.stage == self.STAGE_DRIVE:
@@ -500,9 +510,8 @@ class NightDeliveryMission:
                 remaining.append(projectile)
             projectiles[:] = remaining
             self.bandits = [b for b in self.bandits if getattr(b, "is_alive", False)]
-            if not self.bandits and not self._ambush_cleared:
-                self._ambush_cleared = True
-                self._start_dialogue(AFTER_FIGHT_DIALOGUE)
+            if not self.bandits:
+                self._finish_ambush()
             return
 
         if self.stage == self.STAGE_CHASE:
@@ -563,6 +572,113 @@ class NightDeliveryMission:
         self.companion.update(
             dt, atom, car, in_car, self.navigator, col_mask, vehicles, enemies
         )
+
+    # ---------- ambush cover ----------
+
+    def _finish_ambush(self) -> None:
+        """All bandits are down: Copper waits in cover until approached."""
+        if self._ambush_cleared:
+            return
+        self._ambush_cleared = True
+        self._copper_cover_pos = pygame.Vector2(self.copper_pos)
+        self._copper_waiting_for_player = True
+
+    def _cover_position(self, vehicles, enemies, col_mask, player_pos):
+        """Pick a standing point behind the nearest vehicle, away from enemies."""
+        vehicles = [v for v in vehicles if v is not None]
+        if not vehicles:
+            return None
+        alive = [
+            pygame.Vector2(enemy.pos) for enemy in (enemies or ())
+            if getattr(enemy, "is_alive", False)
+        ]
+        if alive:
+            threat = sum(alive, pygame.Vector2(0, 0)) / len(alive)
+        elif player_pos is not None:
+            threat = pygame.Vector2(player_pos)
+        else:
+            return None
+        vehicle = min(vehicles, key=lambda v: v.pos.distance_squared_to(threat))
+        away = pygame.Vector2(vehicle.pos) - threat
+        if away.length_squared() < 1e-6:
+            away = pygame.Vector2(0, -1)
+        else:
+            away = away.normalize()
+        for distance in (
+            self.COPPER_COVER_DISTANCE,
+            self.COPPER_COVER_DISTANCE + 14,
+            self.COPPER_COVER_DISTANCE + 28,
+        ):
+            for angle in (0.0, 25.0, -25.0, 50.0, -50.0):
+                candidate = pygame.Vector2(vehicle.pos) + away.rotate(angle) * distance
+                if col_mask is not None and not self._can_stand(candidate, col_mask, 8):
+                    continue
+                if self._collides_with_vehicles(candidate, vehicles):
+                    continue
+                return candidate
+        # Fallback: any walkable point out of enemy line of sight.
+        for distance in (32.0, 48.0, 64.0):
+            for angle in range(0, 360, 30):
+                candidate = pygame.Vector2(self.copper_pos) + pygame.Vector2(
+                    math.cos(math.radians(angle)), math.sin(math.radians(angle))
+                ) * distance
+                if col_mask is not None and not self._can_stand(candidate, col_mask, 8):
+                    continue
+                if self._collides_with_vehicles(candidate, vehicles):
+                    continue
+                if self._line_clear(candidate, threat, col_mask):
+                    continue
+                return candidate
+        return None
+
+    def _move_copper_to(self, target, dt, col_mask, vehicles, face_point=None) -> None:
+        if self.companion is None:
+            return
+        self.companion.in_car = False
+        prev_pos = pygame.Vector2(self.copper_pos)
+        new_pos = self._smart_step(
+            prev_pos,
+            pygame.Vector2(target),
+            170.0,
+            dt,
+            col_mask,
+            self.companion.nav,
+            tolerance=12.0,
+        )
+        delta = new_pos - prev_pos
+        if delta.length_squared() > 1e-4:
+            self.companion.angle = math.degrees(math.atan2(delta.y, delta.x))
+            self.companion.render_angle = self.companion.angle - 90.0
+        elif face_point is not None:
+            facing = pygame.Vector2(face_point) - new_pos
+            if facing.length_squared() > 1e-4:
+                self.companion.angle = math.degrees(math.atan2(facing.y, facing.x))
+                self.companion.render_angle = self.companion.angle - 90.0
+        self.copper_pos = new_pos
+
+    def _update_copper_cover(self, dt, atom, car, in_car, col_mask, vehicles, player_pos) -> None:
+        """Keep Copper behind cover during the gunfight, then wait for the player."""
+        if self.companion is None:
+            return
+        if self._copper_waiting_for_player:
+            # She does not run to Atom on her own; the player must close in.
+            self.companion.in_car = False
+            approach_pos = car.pos if in_car else atom.pos
+            if approach_pos.distance_to(self.copper_pos) <= self.COPPER_APPROACH_RADIUS:
+                self._copper_waiting_for_player = False
+                self._copper_cover_pos = None
+                self._start_dialogue(AFTER_FIGHT_DIALOGUE)
+            return
+        cover = self._cover_position(vehicles, self.bandits, col_mask, player_pos)
+        if cover is None:
+            return
+        self._copper_cover_pos = cover
+        alive = [
+            pygame.Vector2(enemy.pos) for enemy in self.bandits
+            if getattr(enemy, "is_alive", False)
+        ]
+        threat = (sum(alive, pygame.Vector2(0, 0)) / len(alive)) if alive else player_pos
+        self._move_copper_to(cover, dt, col_mask, vehicles, face_point=threat)
 
     # Collision/navigation helpers live in engine.WorldNavigator so future
     # missions and NPCs can reuse them. These thin delegates keep the mission
@@ -785,6 +901,17 @@ class NightDeliveryMission:
                 ),
             )
         if self.stage == self.STAGE_AMBUSH:
+            if self._copper_waiting_for_player:
+                return (
+                    MissionMarker(
+                        id="mission.night_delivery.copper.cover",
+                        position=tuple(self.copper_pos),
+                        label_default=self._tr("marker_copper"),
+                        kind="ally",
+                        color=(255, 140, 50),
+                        radius=12,
+                    ),
+                )
             markers = [
                 MissionMarker(
                     id=f"mission.night_delivery.bandit.{index}",
@@ -827,6 +954,14 @@ class NightDeliveryMission:
             render_angle = getattr(self.companion, "render_angle", 0.0)
             rotated = pygame.transform.rotate(sprite, -render_angle)
             screen.blit(rotated, rotated.get_rect(center=center))
+            if self._copper_waiting_for_player:
+                prompt = self.small_font.render(
+                    self._tr("hint_approach_copper"), True, (255, 186, 120)
+                )
+                screen.blit(
+                    prompt,
+                    (center[0] - prompt.get_width() // 2, center[1] - 34),
+                )
         if self.done:
             return
         for bandit in self.bandits:
