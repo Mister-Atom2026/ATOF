@@ -4,7 +4,7 @@ WORLD_WIDTH, WORLD_HEIGHT = 1280 * 4, 720 * 4  # Full world-map dimensions.
 FPS = 60
 
 # Semantic game version, checked against GitHub Releases at startup.
-GAME_VERSION = "9.0.0"
+GAME_VERSION = "1.0.0-rc"
 
 # Measured reload-audio lengths used when the mixer is unavailable.
 WEAPON_RELOAD_TIME_FALLBACKS = {
