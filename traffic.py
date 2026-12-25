@@ -1654,7 +1654,7 @@ def can_spawn_traffic_car(car, cars, player_positions=(), col_mask=None):
 
 
 def spawn_local_traffic(count, focus, cars=(), player_positions=(), col_mask=None, *,
-                        police=False, is_visible=None):
+                        police=False, is_visible=None, mix_patrols=False):
     """Place traffic on road segments in the active area, with bounded attempts."""
     if count <= 0:
         return []
@@ -1674,7 +1674,6 @@ def spawn_local_traffic(count, focus, cars=(), player_positions=(), col_mask=Non
     if not segments:
         return []
     spawned = []
-    car_type = PoliceTrafficCar if police else TrafficCar
     next_id = max((getattr(car, "id", -1) for car in cars), default=-1) + 1
     for _ in range(count * 20):
         if len(spawned) >= count:
@@ -1682,13 +1681,17 @@ def spawn_local_traffic(count, focus, cars=(), player_positions=(), col_mask=Non
         node, next_node, start, direction, t = random.choice(segments)
         spread = 1700 / direction.length()
         fraction = random.uniform(max(0.0, t - spread), min(1.0, t + spread))
+        patrol_vehicle = police or (
+            mix_patrols and random.random() < _constants.NPC_TRAFFIC_PATROL_CHANCE
+        )
+        car_type = PoliceTrafficCar if patrol_vehicle else TrafficCar
         car = car_type(node, next_id + len(spawned))
         car.pos = start + direction * fraction
         car.angle = math.degrees(math.atan2(direction.y, direction.x)) + 180
         car.target_node = next_node
         car.image = (
             get_rotated_police_resources(car.angle)
-            if police else get_rotated_resources(car.angle)
+            if patrol_vehicle else get_rotated_resources(car.angle)
         )
         if car.pos.distance_squared_to(focus) > 1700 ** 2:
             continue
@@ -1710,6 +1713,7 @@ def spawn_local_traffic(count, focus, cars=(), player_positions=(), col_mask=Non
             car.current_speed = car.speed = min(car.max_speed, _kmh_to_speed(32))
             car.motion_velocity = _forward(car.angle) * car.current_speed
             car.traffic_age_frames = 0.0
+            car.ambient_traffic = True
         if can_spawn_traffic_car(car, (*cars, *spawned), player_positions, col_mask):
             spawned.append(car)
     return spawned

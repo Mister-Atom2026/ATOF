@@ -1843,10 +1843,10 @@ def _despawn_stalled_traffic(
 
 
 def _retire_distant_civilians(cars, camera, viewport_size, zoom, focus):
-    """Retire only mature, distant cars that are outside the viewport."""
+    """Retire mature ambient vehicles only when distant and offscreen."""
     cars[:] = [
         car for car in cars
-        if getattr(car, "is_police", False)
+        if (getattr(car, "is_police", False) and not getattr(car, "ambient_traffic", False))
         or not getattr(car, "is_alive", True)
         or getattr(car, "traffic_age_frames", 0.0) < 8 * 60
         or car.pos.distance_squared_to(focus) <= 2200 ** 2
@@ -9832,7 +9832,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
     camera.follow(atom.pos)
     npc_cars.extend(traffic.spawn_local_traffic(
         _constants.NPC_TRAFFIC_LIMIT, atom.pos, player_positions=(atom.pos, car.pos),
-        col_mask=col_mask,
+        col_mask=col_mask, mix_patrols=True,
         is_visible=lambda npc: _traffic_car_visible(
             npc, camera, screen.get_size(), CITY_CAMERA_ZOOM, atom.pos
         ),
@@ -12109,7 +12109,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
             for drone in patrol_drones:
                 drone.update(frame_scale)
             for npc in npc_cars:
-                if not getattr(npc, "is_police", False) and getattr(npc, "is_alive", True):
+                if (getattr(npc, "ambient_traffic", False)
+                    or not getattr(npc, "is_police", False)) and getattr(npc, "is_alive", True):
                     npc.traffic_age_frames = (
                         getattr(npc, "traffic_age_frames", 0.0) + max(0.0, frame_scale)
                     )
@@ -12143,12 +12144,13 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
                     npc_cars, camera, screen.get_size(), CITY_CAMERA_ZOOM, target.pos
                 )
                 missing_npcs = _constants.NPC_TRAFFIC_LIMIT - sum(
-                    not getattr(npc, "is_police", False) for npc in npc_cars
+                    getattr(npc, "ambient_traffic", not getattr(npc, "is_police", False))
+                    for npc in npc_cars
                 )
                 if missing_npcs > 0:
                     npc_cars.extend(traffic.spawn_local_traffic(
                         missing_npcs, target.pos, [*npc_cars, *parked_cars],
-                        (atom.pos, car.pos), col_mask,
+                        (atom.pos, car.pos), col_mask, mix_patrols=True,
                         is_visible=lambda npc: _traffic_car_visible(
                             npc, camera, screen.get_size(), CITY_CAMERA_ZOOM, target.pos
                         ),
