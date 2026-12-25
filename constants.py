@@ -46,7 +46,7 @@ GARAGE_RADIUS = 100
 GUNSHOP_POS = (10027, 4902)
 GUNSHOP_RADIUS = 80
 NPC_TRAFFIC_LIMIT = 26
-NPC_RESPAWN_SECONDS = 60.0
+NPC_RESPAWN_SECONDS = 4.0
 NPC_PEDESTRIAN_LIMIT = 0
 
 # Quest-giver marker letters (GTA-style). Copper = "C" for the first mission.

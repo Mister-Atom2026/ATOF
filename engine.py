@@ -1875,6 +1875,13 @@ def _update_uwst_patrols(cars, wanted, target, col_mask, frame_scale, officers=N
             if traffic.can_spawn_traffic_car(candidate, cars, (target.pos,), col_mask):
                 car = candidate
                 break
+        if car is None and col_mask is not None:
+            # Long road segments can place the player more than 1700px away
+            # from every intersection; spawn a patrol on the road itself.
+            patrol = traffic.spawn_local_patrol(
+                1, target.pos, cars, (target.pos,), col_mask
+            )
+            car = patrol[0] if patrol else None
         if car is None:
             break
         car.is_uwst = True

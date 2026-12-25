@@ -78,12 +78,31 @@ TRAFFIC_NODES = {
     "L": {"pos": (13391, 10383), "next": ["M"]},
     "M": {"pos": (7333, 10381), "next": ["N"]},
     "N": {"pos": (7334, 6891), "next": ["A"]},
-    "A1": {"pos": (7660, 6464), "next": ["B1"]},
+    "A1": {"pos": (7660, 6464), "next": ["B1", "F5"]},
     "B1": {"pos": (7568, 7742), "next": ["C1", "E1"]},
     "C1": {"pos": (12011, 7717), "next": ["D1"]},
     "D1": {"pos": (11975, 6454), "next": ["A1"]},
     "E1": {"pos": (7584, 8999), "next": ["F1"]},
     "F1": {"pos": (11962, 8990), "next": ["C1"]},
+    # Northern road grid (Atom's house, garage, and the highway to the gun
+    # shop).  Opposite directions use ~70px lane offsets inside the ~340px
+    # yellow road bands of world/vyshneve_collision.png.
+    "U1": {"pos": (5636, 2213), "next": ["U2"]},
+    "U2": {"pos": (8530, 2213), "next": ["U3"]},
+    "U3": {"pos": (8530, 3055), "next": ["U4", "F1"]},
+    "U4": {"pos": (5636, 3055), "next": ["U1"]},
+    "V1": {"pos": (8670, 2073), "next": ["V2"]},
+    "V2": {"pos": (5496, 2073), "next": ["V3"]},
+    "V3": {"pos": (5496, 3195), "next": ["V4"]},
+    "V4": {"pos": (8670, 3195), "next": ["V1", "E1"]},
+    "E1": {"pos": (15130, 3195), "next": ["E2"]},
+    "E2": {"pos": (15130, 5130), "next": ["H"]},
+    "F1": {"pos": (8530, 4750), "next": ["F2"]},
+    "F2": {"pos": (9000, 4750), "next": ["F3"]},
+    "F3": {"pos": (9000, 5200), "next": ["G"]},
+    "F4": {"pos": (8200, 4750), "next": ["F6"]},
+    "F5": {"pos": (8200, 5200), "next": ["F4"]},
+    "F6": {"pos": (8670, 4750), "next": ["V4"]},
 }
 
 
@@ -1601,7 +1620,7 @@ def can_spawn_traffic_car(car, cars, player_positions=(), col_mask=None):
     return can_move_to(car, car.pos, (), col_mask)
 
 
-def spawn_local_traffic(count, focus, cars=(), player_positions=(), col_mask=None):
+def spawn_local_traffic(count, focus, cars=(), player_positions=(), col_mask=None, *, police=False):
     """Place traffic on road segments in the active area, with bounded attempts."""
     if count <= 0:
         return []
@@ -1617,22 +1636,35 @@ def spawn_local_traffic(count, focus, cars=(), player_positions=(), col_mask=Non
             t = max(0.0, min(1.0, (focus - start).dot(direction) / direction.length_squared()))
             nearest = start + direction * t
             if nearest.distance_squared_to(focus) <= 1700 ** 2:
-                segments.append((node, start, direction, t))
+                segments.append((node, next_node, start, direction, t))
     if not segments:
         return []
     spawned = []
+    car_type = PoliceTrafficCar if police else TrafficCar
     next_id = max((getattr(car, "id", -1) for car in cars), default=-1) + 1
     for _ in range(count * 20):
         if len(spawned) >= count:
             break
-        node, start, direction, t = random.choice(segments)
+        node, next_node, start, direction, t = random.choice(segments)
         spread = 1700 / direction.length()
         fraction = random.uniform(max(0.0, t - spread), min(1.0, t + spread))
-        car = TrafficCar(node, next_id + len(spawned))
+        car = car_type(node, next_id + len(spawned))
         car.pos = start + direction * fraction
         car.angle = math.degrees(math.atan2(direction.y, direction.x)) + 180
+        car.target_node = next_node
+        car.image = (
+            get_rotated_police_resources(car.angle)
+            if police else get_rotated_resources(car.angle)
+        )
         if car.pos.distance_squared_to(focus) > 1700 ** 2:
             continue
         if can_spawn_traffic_car(car, (*cars, *spawned), player_positions, col_mask):
             spawned.append(car)
     return spawned
+
+
+def spawn_local_patrol(count, focus, cars=(), player_positions=(), col_mask=None):
+    """Place UWST patrol cars on road segments near an active wanted target."""
+    return spawn_local_traffic(
+        count, focus, cars, player_positions, col_mask, police=True
+    )
