@@ -9677,9 +9677,12 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
     """Run ATOF's continuous open-world game session."""
     if tutorial_mode:
         continue_game = False
-    # Stop the main-menu theme; in-game radio owns the music channel from here.
+    # Fade out the main-menu theme smoothly; in-game radio owns the music channel from here.
     try:
-        pygame.mixer.music.stop()
+        if pygame.mixer.get_init() and pygame.mixer.music.get_busy():
+            pygame.mixer.music.fadeout(600)
+        else:
+            pygame.mixer.music.stop()
     except pygame.error:
         pass
     WORLD_WIDTH = _constants.WORLD_WIDTH

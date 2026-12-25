@@ -10,6 +10,7 @@ DATA_DIRECTORIES = (
     "cars",
     "ch_home",
     "characters",
+    "music",
     "radio",
     "sounds",
     "weapons",

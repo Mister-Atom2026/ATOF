@@ -97,12 +97,35 @@ APP_STATS = load_statistics()
 engine.configure_audio(APP_SETTINGS)
 
 
+MAIN_MENU_MUSIC_PATH = Path("music") / "main_menu_theme.mp3"
+MENU_MUSIC_FADEOUT_MS = 600
+
+
+def get_menu_music_path():
+    root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return root / MAIN_MENU_MUSIC_PATH
+
+
 def load_and_play_menu_music():
     try:
-        pygame.mixer.music.load("main_theme.wav")
-        pygame.mixer.music.play(-1)
+        track_path = get_menu_music_path()
+        if not track_path.exists():
+            return False
+        pygame.mixer.music.load(str(track_path))
         engine.configure_audio(APP_SETTINGS)
+        pygame.mixer.music.play(-1)
+        return True
     except (pygame.error, OSError):
+        return False
+
+
+def fade_out_menu_music(fade_ms=MENU_MUSIC_FADEOUT_MS):
+    try:
+        if pygame.mixer.get_init() and pygame.mixer.music.get_busy():
+            pygame.mixer.music.fadeout(max(0, int(fade_ms)))
+        else:
+            pygame.mixer.music.stop()
+    except pygame.error:
         pass
 
 translations = {
@@ -608,7 +631,7 @@ def apply_video_settings():
 
 def launch_open_world(continue_game, save_data=None):
     global screen, WIDTH, HEIGHT
-    pygame.mixer.music.stop()
+    fade_out_menu_music()
     load_options = {"save_data": save_data} if save_data is not None else {}
     result = open_world.run(
         screen,
