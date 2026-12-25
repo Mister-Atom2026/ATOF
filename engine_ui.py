@@ -270,6 +270,73 @@ def capture_blurred_backdrop(screen: pygame.Surface) -> pygame.Surface:
     return blurred
 
 
+# ---------------------------------------------------------------------------
+# In-game atmospheric post-FX (cached, zero map/radar impact)
+# ---------------------------------------------------------------------------
+
+
+@lru_cache(maxsize=8)
+def get_cinematic_vignette(size: tuple[int, int]) -> pygame.Surface:
+    """Return a smooth radial edge vignette surface for in-game depth."""
+    width, height = max(1, int(size[0])), max(1, int(size[1]))
+    vignette = pygame.Surface((width, height), pygame.SRCALPHA)
+    vignette.fill((8, 10, 18, 92))
+    # Carve out a smooth bright center ellipse using stepped subtractive alpha rings.
+    cut = pygame.Surface((width, height), pygame.SRCALPHA)
+    steps = 16
+    for i in range(steps):
+        k = i / (steps - 1)
+        rx = int(width * (0.76 - k * 0.42))
+        ry = int(height * (0.82 - k * 0.46))
+        alpha = int(92 * (0.20 + 0.80 * (k ** 1.4)))
+        pygame.draw.ellipse(cut, (0, 0, 0, min(92, alpha)), (width // 2 - rx, height // 2 - ry, rx * 2, ry * 2))
+    vignette.blit(cut, (0, 0), special_flags=pygame.BLEND_RGBA_SUB)
+    return vignette.copy()
+
+
+@lru_cache(maxsize=8)
+def get_sun_wash_overlay(size: tuple[int, int]) -> pygame.Surface:
+    """Return a soft warm golden-hour sunlight bloom from top-right."""
+    width, height = max(1, int(size[0])), max(1, int(size[1]))
+    wash = pygame.Surface((width, height), pygame.SRCALPHA)
+    cx, cy = int(width * 0.90), int(height * 0.12)
+    for step in range(16):
+        k = step / 15.0
+        rx = int(width * (0.95 - k * 0.62))
+        ry = int(height * (0.88 - k * 0.56))
+        pygame.draw.ellipse(wash, (255, 168, 76, 4), (cx - rx, cy - ry, rx * 2, ry * 2))
+    return wash.copy()
+
+
+@lru_cache(maxsize=8)
+def get_night_player_halo(radius: int = 190) -> pygame.Surface:
+    """Soft warm focus halo around the player/car during dusk & night."""
+    r = max(32, int(radius))
+    halo = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
+    for step in range(12):
+        k = step / 11.0
+        cr = int(r * (1.0 - k * 0.72))
+        pygame.draw.circle(halo, (255, 224, 178, 3), (r, r), max(8, cr))
+    return halo.copy()
+
+
+@lru_cache(maxsize=8)
+def get_low_health_vignette(size: tuple[int, int]) -> pygame.Surface:
+    """Soft crimson edge pulse shown only when player health is critical."""
+    width, height = max(1, int(size[0])), max(1, int(size[1]))
+    edge = pygame.Surface((width, height), pygame.SRCALPHA)
+    edge.fill((175, 24, 24, 90))
+    cut = pygame.Surface((width, height), pygame.SRCALPHA)
+    for i in range(14):
+        k = i / 13.0
+        rx = int(width * (0.72 - k * 0.40))
+        ry = int(height * (0.76 - k * 0.42))
+        alpha = int(90 * (0.25 + 0.75 * k))
+        pygame.draw.ellipse(cut, (0, 0, 0, min(90, alpha)), (width // 2 - rx, height // 2 - ry, rx * 2, ry * 2))
+    edge.blit(cut, (0, 0), special_flags=pygame.BLEND_RGBA_SUB)
+    return edge.copy()
+
+
 def draw_gta_menu_button(
     surface: pygame.Surface,
     rect: pygame.Rect,

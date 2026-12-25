@@ -9391,22 +9391,44 @@ def play_car_horn(sounds, channel) -> None:
 def get_ambient_color(game_time_minutes):
     """
     game_time_minutes: Time in minutes, from 0 to 1440.
-    Return the (red, green, blue, alpha) overlay color.
+    Return a cinematic (red, green, blue, alpha) time-of-day grading overlay.
     """
-    h = game_time_minutes / 60.0
+    h = (game_time_minutes / 60.0) % 24.0
 
-    # Daytime (08:00–18:00) is fully lit.
-    if 8 <= h < 18:
-        return 0, 0, 0, 0
-    if h >= 21 or h < 5:
-        return 15, 15, 40, 160
-    if 5 <= h < 8:
-        transition = (h - 5) / 3.0
-    else:
-        transition = (h - 18) / 3.0
-    smooth_transition = transition * transition * (3 - 2 * transition)
-    darkness = 1 - smooth_transition if h < 8 else smooth_transition
-    return 15, 15, 40, round(160 * darkness)
+    # Deep night (21:30–05:00): rich twilight indigo so headlights & flashes pop.
+    if h >= 21.5 or h < 5.0:
+        return 14, 18, 46, 152
+    # Sunrise / early morning (05:00–08:30): indigo -> warm peach-gold -> clear.
+    if 5.0 <= h < 7.0:
+        t = (h - 5.0) / 2.0
+        s = t * t * (3 - 2 * t)
+        return (
+            round(14 + (215 - 14) * s),
+            round(18 + (132 - 18) * s),
+            round(46 + (68 - 46) * s),
+            round(152 - 122 * s),
+        )
+    if 7.0 <= h < 8.5:
+        t = (h - 7.0) / 1.5
+        s = t * t * (3 - 2 * t)
+        return 215, 132, 68, round(30 * (1.0 - s))
+    # Clear sunny day (08:30–16:30): very subtle crisp daylight warmth.
+    if 8.5 <= h < 16.5:
+        return 255, 232, 196, 8
+    # Golden hour / sunset (16:30–19:30): signature warm GTA V/VI amber wash.
+    if 16.5 <= h < 19.0:
+        t = (h - 16.5) / 2.5
+        s = t * t * (3 - 2 * t)
+        return 232, 124, 44, round(8 + 38 * s)
+    # Dusk into night (19:00–21:30): warm sunset -> deep twilight indigo.
+    t = (h - 19.0) / 2.5
+    s = t * t * (3 - 2 * t)
+    return (
+        round(232 + (14 - 232) * s),
+        round(124 + (18 - 124) * s),
+        round(44 + (46 - 44) * s),
+        round(46 + (152 - 46) * s),
+    )
 
 
 WEATHER_LABELS = {
@@ -12756,6 +12778,38 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
                 if headlights_on:
                     car.draw_headlights(screen, off_x, off_y, col_mask)
                 weather.draw(screen)
+
+                # Subtle golden-hour directional sunlight wash (peaks around 07:00 & 18:30)
+                h = (game_time / 60.0) % 24.0
+                sun_strength = 0.0
+                if 5.5 <= h <= 9.5:
+                    sun_strength = max(0.0, 1.0 - abs(h - 7.5) / 2.0)
+                elif 16.0 <= h <= 20.0:
+                    sun_strength = max(0.0, 1.0 - abs(h - 18.2) / 1.8)
+                if sun_strength > 0.05 and weather.weather not in ("rain", "fog"):
+                    wash = _engine_ui.get_sun_wash_overlay(screen.get_size())
+                    wash.set_alpha(int(190 * sun_strength))
+                    screen.blit(wash, (0, 0), special_flags=pygame.BLEND_RGBA_ADD)
+
+                # Soft warm focus halo around player at dusk & night
+                if ambient[3] >= 55 and ambient[2] >= ambient[0]:
+                    halo = _engine_ui.get_night_player_halo(190)
+                    px = round(target.pos.x + off_x) - halo.get_width() // 2
+                    py = round(target.pos.y + off_y) - halo.get_height() // 2
+                    screen.blit(halo, (px, py))
+
+                # Cinematic soft radial vignette (drawn before HUD & radar)
+                vignette = _engine_ui.get_cinematic_vignette(screen.get_size())
+                vig_alpha = 185 if ambient[3] > 90 else 135
+                vignette.set_alpha(vig_alpha)
+                screen.blit(vignette, (0, 0))
+
+                # Subtle low-health crimson edge pulse
+                if atom.health < 35:
+                    pulse = 0.55 + 0.45 * math.sin(pygame.time.get_ticks() * 0.008)
+                    low_hp = _engine_ui.get_low_health_vignette(screen.get_size())
+                    low_hp.set_alpha(int(180 * pulse * (1.0 - max(0.0, atom.health) / 35.0)))
+                    screen.blit(low_hp, (0, 0))
 
             def draw_city_ui():
                 if in_car:
