@@ -25,6 +25,7 @@ from settings_manager import (
     save_statistics,
 )
 import traffic
+from city_web import CityBrowser, CityNews, tr as city_web_text
 from traffic_patrol_policy import TrafficPatrolPolicy
 
 import engine_interactions as _engine_interactions
@@ -3489,6 +3490,9 @@ class WantedLevel(WantedState):
         policy = getattr(self, "traffic_patrol_policy", None)
         if policy is not None:
             policy.record_crime()
+        news = getattr(self, "city_news", None)
+        if news is not None:
+            news.publish("crime", getattr(self, "city_news_day", 0))
         return level
 
 
@@ -3498,8 +3502,21 @@ class HonorAndRespect:
         self.respect = max(-100.0, min(100.0, float(respect)))
 
     def change(self, *, honor: float = 0, respect: float = 0) -> None:
+        previous = (self.honor, self.respect)
         self.honor = max(-100.0, min(100.0, self.honor + honor))
         self.respect = max(-100.0, min(100.0, self.respect + respect))
+        if self.honor > previous[0] or self.respect > previous[1]:
+            news = getattr(self, "city_news", None)
+            if news is not None:
+                news.publish("honor", self.city_news_day())
+
+    def record_rescue(self, kind="rescue"):
+        """Record an existing story outcome and its civic reward."""
+        news = getattr(self, "city_news", None)
+        if news is not None:
+            news.publish(kind, self.city_news_day())
+        self.honor = min(100.0, self.honor + 5)
+        self.respect = min(100.0, self.respect + 3)
 
 
 @dataclass
@@ -9149,6 +9166,9 @@ def build_game_state_data(game_state, atom, atom_h, car, weapons, wanted,
     policy = getattr(wanted, "traffic_patrol_policy", None)
     if policy is not None:
         data.update(policy.to_save_data())
+    news = getattr(wanted, "city_news", None)
+    if news is not None:
+        data["city_news"] = news.to_save_data()
     return data
 
 
@@ -9573,6 +9593,13 @@ def draw_mobile_phone(screen, money, game_time, font_small, current_app, phone_s
             labels["weather_app"], True, (220, 220, 220)
         )
         screen.blit(weather_name, (weather_x, weather_y + 50))
+        internet_x = display_rect.x + 95
+        pygame.draw.rect(screen, (34, 105, 157), (internet_x, weather_y, 45, 45), border_radius=10)
+        screen.blit(font_small.render("4", True, (255, 255, 255)), (internet_x + 15, weather_y + 10))
+        internet_name = _cached_ui_font(None, 11, bold=True).render(
+            city_web_text("internet", language), True, (220, 220, 220)
+        )
+        screen.blit(internet_name, (internet_x, weather_y + 50))
 
     elif current_app == 1:
         # Position all text relative to display_rect.y.
@@ -9762,6 +9789,14 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
     )
     traffic_patrol_policy = TrafficPatrolPolicy.from_save_data(game_save)
     wanted.traffic_patrol_policy = traffic_patrol_policy
+    city_news = CityNews(game_save.get("city_news") if game_save else None)
+    wanted.city_news = city_news
+    wanted.city_news_day = shop_income_day
+    browser_font = _FONT_DIR / "Inter-Regular.ttf"
+    city_browser = CityBrowser(browser_font if browser_font.exists() else _FONT_PATH)
+    saved_delivery = game_save.get("night_delivery") if game_save else None
+    if isinstance(saved_delivery, dict) and saved_delivery.get("done"):
+        city_news.publish("mission", shop_income_day)
     wanted.enable_scanner_alert(
         restore_remaining=bool(game_save and game_save.get("wanted_scanner_alert"))
     )
@@ -9891,6 +9926,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
         game_save.get("honor", personal_records.get("honor", 0)) if game_save else personal_records.get("honor", 0),
         game_save.get("respect", personal_records.get("respect", 0)) if game_save else personal_records.get("respect", 0),
     )
+    honor_and_respect.city_news = city_news
+    honor_and_respect.city_news_day = lambda: shop_income_day
     distance_since_crash = game_save.get("distance_streak", 0.0) if game_save else 0.0
     current_drift_distance = game_save.get("drift_streak", 0.0) if game_save else 0.0
     sleep_requested = False
@@ -11423,11 +11460,13 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
         days = int(total // 1440)
         game_time = total % 1440
         if days > 0 and not tutorial_mode:
+            city_news.advance_day(traffic_patrol_policy.day_had_crime, days)
             traffic_patrol_policy.advance_days(days)
             income = 100 * days
             money += income
             total_earned += income
             shop_income_day += days
+            wanted.city_news_day = shop_income_day
             money_history.append((f"+{income}", "shop_income"))
 
     running = True
@@ -11604,6 +11643,17 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
 
         # 1. Process events.
         for event in pygame.event.get():
+            if city_browser.open and event.type in (
+                pygame.KEYDOWN, pygame.KEYUP, pygame.TEXTINPUT, pygame.TEXTEDITING,
+                pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP, pygame.MOUSEMOTION,
+                pygame.MOUSEWHEEL,
+            ):
+                city_browser.handle_event(event, screen.get_size())
+                if not city_browser.open:
+                    phone_active = False
+                    current_app = 0
+                    keyboard._pressed_scancodes.clear()
+                continue
             keyboard.process_event(event)
             weapons.process_event(event, screen.get_size())
             if event.type == pygame.VIDEORESIZE:
@@ -11614,6 +11664,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
                 wake_overlay = pygame.Surface(screen.get_size())
                 save_settings(settings)
             if event.type == pygame.QUIT:
+                if city_browser.open:
+                    city_browser.close()
                 save_last_session_stats()
                 return "EXIT"
             if night_delivery.handle_event(
@@ -11741,6 +11793,11 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
                             phone_click_sfx.play()
                         elif keyboard.matches(event, pygame.K_3) or event.key == pygame.K_KP3:
                             current_app = 3
+                            phone_click_sfx.play()
+                        elif keyboard.matches(event, pygame.K_4) or event.key == pygame.K_KP4:
+                            current_app = 4
+                            keyboard._pressed_scancodes.clear()
+                            city_browser.show()
                             phone_click_sfx.play()
                     elif current_app == 2:
                         # Number keys select one of the available phone case colors.
@@ -12172,7 +12229,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
             # in every vehicle/pedestrian collision check.
             traffic_obstacles = collision_obstacles(npc_cars, parked_cars, car)
             movement_keys = (
-                _MISSION_IDLE_KEYS if night_delivery.blocked else keys
+                _MISSION_IDLE_KEYS if night_delivery.blocked or city_browser.open else keys
             )
             if in_car:
                 previous_car_pos = pygame.Vector2(car.pos)
@@ -12356,6 +12413,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
                 elif night_delivery.stage == night_delivery.STAGE_DONE:
                     gps.clear_destination()
                     last_completed_mission = "Нічна доставка"
+                    if not tutorial_mode and not city_news.mission_reported:
+                        honor_and_respect.record_rescue("mission")
                     if not tutorial_mode and settings.get("autosave_enabled", True):
                         try:
                             save_system.save_autosave(get_current_game_state())
@@ -13069,6 +13128,12 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
 
             _draw_tutorial_overlay()
 
+        if city_browser.open:
+            city_browser.draw(
+                screen, current_lang_name, city_news, honor_and_respect.honor,
+                honor_and_respect.respect, traffic_patrol_policy.percent,
+                weather.label(current_lang_name),
+            )
         pygame.display.flip()
         if sleep_requested:
             slot = 1 if tutorial_mode else save_slot_menu(

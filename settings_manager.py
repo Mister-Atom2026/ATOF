@@ -293,6 +293,7 @@ def load_game_save(path=None):
             0, TrafficPatrolPolicy.MAX_PERCENT
         ),
         "traffic_day_had_crime": values.get("traffic_day_had_crime") is True,
+        "city_news": values.get("city_news") if isinstance(values.get("city_news"), dict) else {},
         "game_state": values.get("game_state")
         if values.get("game_state") in ("CITY", "HOUSE", "GUNSHOP")
         else "CITY",
