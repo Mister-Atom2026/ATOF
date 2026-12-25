@@ -67,8 +67,11 @@ TRAFFIC_NODES = {
     "F1": {"pos": (11962, 8990), "next": ["C1"]},
 }
 
-NPC_TRAFFIC_LIMIT = 26
+NPC_TRAFFIC_LIMIT = 8
 NPC_RESPAWN_SECONDS = 4.0
+NPC_TRAFFIC_MIN_SPACING = 320.0
+NPC_JUNCTION_YIELD_DISTANCE = 150.0
+NPC_DEADLOCK_SECONDS = 2.5
 NPC_PEDESTRIAN_LIMIT = 0
 
 # Quest-giver marker letters (GTA-style). Copper = "C" for the first mission.

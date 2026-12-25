@@ -38,7 +38,7 @@ def _spawn_civilians(focus, mask):
 ])
 def test_civilian_traffic_spawns_near_player(city_collision_mask, focus):
     cars = _spawn_civilians(focus, city_collision_mask)
-    assert len(cars) >= 10
+    assert len(cars) >= 6
     for car in cars:
         assert not car.is_police
         assert 300 <= car.pos.distance_to(focus) <= 1700

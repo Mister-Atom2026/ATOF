@@ -779,6 +779,52 @@ def _intersection_nodes():
 _INTERSECTION_NODES = _intersection_nodes()
 
 
+def _civilian_junction_yield(car, obstacles):
+    """Let an occupied junction clear before another civilian enters."""
+    if car.target_node not in _INTERSECTION_NODES:
+        return False
+    center = pygame.Vector2(TRAFFIC_NODES[car.target_node]["pos"])
+    distance = car.pos.distance_to(center)
+    if distance <= 65 or distance > _constants.NPC_JUNCTION_YIELD_DISTANCE:
+        return False
+    for other in obstacles:
+        if other is car or not getattr(other, "is_alive", True):
+            continue
+        offset = center - other.pos
+        other_distance = offset.length()
+        if other_distance <= 80:
+            return True
+        if other_distance > _constants.NPC_JUNCTION_YIELD_DISTANCE:
+            continue
+        if getattr(other, "target_node", None) != car.target_node or not other_distance:
+            continue
+        if _forward(getattr(other, "angle", 0)).dot(offset / other_distance) <= 0.5:
+            continue
+        if other_distance < distance - 8:
+            return True
+        if abs(other_distance - distance) <= 8 and getattr(other, "id", -1) < car.id:
+            return True
+    return False
+
+
+def _civilian_deadlock_peer(car, obstacles):
+    """Find a stationary civilian directly blocking this car."""
+    forward = _forward(car.angle)
+    candidates = []
+    for other in obstacles:
+        if (other is car or not isinstance(other, TrafficCar)
+                or getattr(other, "is_police", False) or not other.is_alive):
+            continue
+        offset = other.pos - car.pos
+        distance = offset.length()
+        if distance > 160 or abs(other.current_speed) > _kmh_to_speed(4):
+            continue
+        if distance and forward.dot(offset / distance) < 0.55:
+            continue
+        candidates.append((distance, other.id, other))
+    return min(candidates, key=lambda item: (item[0], item[1]))[2] if candidates else None
+
+
 def _junction_blocked(car, obstacles):
     if car.target_node not in _INTERSECTION_NODES:
         return False
@@ -889,6 +935,7 @@ class TrafficCar:
         self.reverse_timer = 0.0
         self.reverse_steer = 0.0
         self.offscreen_stuck_timer = 0.0
+        self.deadlock_cooldown = 0.0
         self.detour_angle = None
         self.detour_timer = 0.0
         self.sensor_distances = tuple(length for _, length in SENSOR_LAYOUT)
@@ -1054,8 +1101,26 @@ class TrafficCar:
                 self.play_horn(player_car)
         else:
             self.blocked_timer = 0.0
-        if self.stuck_timer >= 2.5 * 60.0 and self.reverse_timer <= 0.0:
-            self._recover_from_stall(obstacles, col_mask)
+        threshold = 2.5 if self.is_police else _constants.NPC_DEADLOCK_SECONDS
+        if self.stuck_timer >= threshold * 60.0 and self.reverse_timer <= 0.0:
+            if not self.is_police:
+                peer = _civilian_deadlock_peer(self, obstacles)
+                opposing = peer is not None and (
+                    _forward(self.angle).dot(_forward(peer.angle)) < -0.35
+                )
+                if opposing and self.id < peer.id:
+                    self.stuck_timer = 0.0
+                    return
+                if peer is None and self._has_vehicle_ahead(obstacles, None):
+                    self.stuck_timer = 0.0
+                    return
+                if self.deadlock_cooldown > 0:
+                    self.stuck_timer = 0.0
+                    return
+                if self._recover_from_stall(obstacles, col_mask):
+                    self.deadlock_cooldown = 5 * 60.0
+            else:
+                self._recover_from_stall(obstacles, col_mask)
 
     # -- main update --------------------------------------------------------
 
@@ -1089,6 +1154,8 @@ class TrafficCar:
         frame_scale = max(0.0, float(frame_scale))
         if frame_scale <= 0:
             return
+        if not self.is_police:
+            self.deadlock_cooldown = max(0.0, self.deadlock_cooldown - frame_scale)
         self._collision_damage_cooldown = max(
             0.0, getattr(self, "_collision_damage_cooldown", 0.0) - frame_scale
         )
@@ -1137,7 +1204,10 @@ class TrafficCar:
             )
         if distance_to_node < _NODE_APPROACH_RADIUS and abs(angle_diff) > 40.0:
             target_speed = min(target_speed, max(_kmh_to_speed(14.0), distance_to_node * 0.05))
-        junction_hold = _junction_blocked(self, obstacles)
+        junction_hold = (
+            _civilian_junction_yield(self, obstacles)
+            if not self.is_police else _junction_blocked(self, obstacles)
+        )
         siren_yield = (
             not self.is_police
             and _siren_yielding_police(self, obstacles)
@@ -1155,7 +1225,8 @@ class TrafficCar:
             (wall_clear < 30.0 and _speed_to_kmh(self.current_speed) > 30.0)
             or sensor_min_gap <= normal_stop_distance + 20.0
         )
-        if self.reverse_timer > 0.0:
+        reversing = self.reverse_timer > 0.0
+        if reversing:
             rear_clear = min(self.sensor_distances[5:])
             if rear_clear > 25.0:
                 self.reverse_timer = max(0.0, self.reverse_timer - frame_scale)
@@ -1185,9 +1256,10 @@ class TrafficCar:
             desired_angle = self.angle - _AVOID_ANGLE
         elif wall_clear >= lookahead and desired_turn < 0 and self.sensor_distances[3] < 18.0:
             desired_angle = self.angle + _AVOID_ANGLE
-        turn_rate = _effective_turn_rate(self, grip) * frame_scale
-        self.angle = (self.angle + _clamp(_angle_delta(desired_angle, self.angle),
-                                          -turn_rate, turn_rate)) % 360
+        if not reversing:
+            turn_rate = _effective_turn_rate(self, grip) * frame_scale
+            self.angle = (self.angle + _clamp(_angle_delta(desired_angle, self.angle),
+                                              -turn_rate, turn_rate)) % 360
 
         if self.detour_timer > 0:
             desired_angle = self.detour_angle
@@ -1201,7 +1273,7 @@ class TrafficCar:
             (vehicle_gap < 48.0)
             or sensor_min_gap < 30.0
             or wall_clear < 26.0
-            or junction_hold
+            or (junction_hold and self.is_police)
             or siren_yield
         )
         self._update_stall_state(obstacles, col_mask, frame_scale, blocked, player_car)
@@ -1624,6 +1696,16 @@ def spawn_local_traffic(count, focus, cars=(), player_positions=(), col_mask=Non
             if is_visible is not None and is_visible(car):
                 continue
             if car.pos.distance_to(TRAFFIC_NODES[next_node]["pos"]) < 60:
+                continue
+            spacing = _constants.NPC_TRAFFIC_MIN_SPACING
+            if any(
+                getattr(other, "pos", None) is not None
+                and car.pos.distance_squared_to(other.pos) < spacing ** 2
+                for other in (*cars, *spawned)
+            ) or any(
+                pos is not None and car.pos.distance_squared_to(pos) < spacing ** 2
+                for pos in player_positions
+            ):
                 continue
             car.current_speed = car.speed = min(car.max_speed, _kmh_to_speed(32))
             car.motion_velocity = _forward(car.angle) * car.current_speed
