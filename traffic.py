@@ -1654,10 +1654,13 @@ def can_spawn_traffic_car(car, cars, player_positions=(), col_mask=None):
 
 
 def spawn_local_traffic(count, focus, cars=(), player_positions=(), col_mask=None, *,
-                        police=False, is_visible=None, mix_patrols=False):
+                        police=False, is_visible=None, mix_patrols=False,
+                        patrol_chance=None):
     """Place traffic on road segments in the active area, with bounded attempts."""
     if count <= 0:
         return []
+    if patrol_chance is None:
+        patrol_chance = _constants.NPC_TRAFFIC_PATROL_CHANCE
     focus = pygame.Vector2(focus)
     segments = []
     for node, data in TRAFFIC_NODES.items():
@@ -1682,7 +1685,7 @@ def spawn_local_traffic(count, focus, cars=(), player_positions=(), col_mask=Non
         spread = 1700 / direction.length()
         fraction = random.uniform(max(0.0, t - spread), min(1.0, t + spread))
         patrol_vehicle = police or (
-            mix_patrols and random.random() < _constants.NPC_TRAFFIC_PATROL_CHANCE
+            mix_patrols and random.random() < patrol_chance
         )
         car_type = PoliceTrafficCar if patrol_vehicle else TrafficCar
         car = car_type(node, next_id + len(spawned))

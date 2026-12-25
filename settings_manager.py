@@ -1,6 +1,7 @@
 import json
 import math
 from pathlib import Path
+from traffic_patrol_policy import TrafficPatrolPolicy
 
 
 import os
@@ -287,6 +288,11 @@ def load_game_save(path=None):
         "wanted_escape_timer": _finite_number(values.get("wanted_escape_timer"), maximum=100_000.0),
         "wanted_scanner_alert": values.get("wanted_scanner_alert") is True,
         "wanted_fines": _bounded_int(values.get("wanted_fines"), 0, 0, 50_000),
+        "traffic_patrol_percent": _bounded_int(
+            values.get("traffic_patrol_percent"), TrafficPatrolPolicy.DEFAULT_PERCENT,
+            0, TrafficPatrolPolicy.MAX_PERCENT
+        ),
+        "traffic_day_had_crime": values.get("traffic_day_had_crime") is True,
         "game_state": values.get("game_state")
         if values.get("game_state") in ("CITY", "HOUSE", "GUNSHOP")
         else "CITY",

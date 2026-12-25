@@ -25,6 +25,7 @@ from settings_manager import (
     save_statistics,
 )
 import traffic
+from traffic_patrol_policy import TrafficPatrolPolicy
 
 import engine_interactions as _engine_interactions
 import engine_quest_hooks as _engine_quest_hooks
@@ -3483,7 +3484,12 @@ def _get_house_icon() -> Optional[pygame.Surface]:
 class WantedLevel(WantedState):
     """Engine-facing wanted state (logic lives in :mod:`wanted_system`)."""
 
-    pass
+    def raise_level(self, amount=1, fine=0, reason=""):
+        level = super().raise_level(amount, fine, reason)
+        policy = getattr(self, "traffic_patrol_policy", None)
+        if policy is not None:
+            policy.record_crime()
+        return level
 
 
 class HonorAndRespect:
@@ -9140,6 +9146,9 @@ def build_game_state_data(game_state, atom, atom_h, car, weapons, wanted,
         data["quests"] = quest_state
     if night_delivery_state is not None:
         data["night_delivery"] = night_delivery_state
+    policy = getattr(wanted, "traffic_patrol_policy", None)
+    if policy is not None:
+        data.update(policy.to_save_data())
     return data
 
 
@@ -9751,6 +9760,8 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
         game_save.get("wanted_escape_timer", 0) if game_save else 0,
         game_save.get("wanted_fines", 0) if game_save else 0,
     )
+    traffic_patrol_policy = TrafficPatrolPolicy.from_save_data(game_save)
+    wanted.traffic_patrol_policy = traffic_patrol_policy
     wanted.enable_scanner_alert(
         restore_remaining=bool(game_save and game_save.get("wanted_scanner_alert"))
     )
@@ -9832,7 +9843,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
     camera.follow(atom.pos)
     npc_cars.extend(traffic.spawn_local_traffic(
         _constants.NPC_TRAFFIC_LIMIT, atom.pos, player_positions=(atom.pos, car.pos),
-        col_mask=col_mask, mix_patrols=True,
+        col_mask=col_mask, mix_patrols=True, patrol_chance=traffic_patrol_policy.chance,
         is_visible=lambda npc: _traffic_car_visible(
             npc, camera, screen.get_size(), CITY_CAMERA_ZOOM, atom.pos
         ),
@@ -11412,6 +11423,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
         days = int(total // 1440)
         game_time = total % 1440
         if days > 0 and not tutorial_mode:
+            traffic_patrol_policy.advance_days(days)
             income = 100 * days
             money += income
             total_earned += income
@@ -12151,6 +12163,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
                     npc_cars.extend(traffic.spawn_local_traffic(
                         missing_npcs, target.pos, [*npc_cars, *parked_cars],
                         (atom.pos, car.pos), col_mask, mix_patrols=True,
+                        patrol_chance=traffic_patrol_policy.chance,
                         is_visible=lambda npc: _traffic_car_visible(
                             npc, camera, screen.get_size(), CITY_CAMERA_ZOOM, target.pos
                         ),
