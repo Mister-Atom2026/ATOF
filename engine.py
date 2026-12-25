@@ -5282,7 +5282,7 @@ class HostileOfficer:
         else:
             self.move_angle = self.angle
 
-        # Keep aim locked smoothly onto the player and signal burst-fire readiness
+        # Keep aim locked smoothly onto the player and signal single-shot pistol readiness
         if self.ai_state == "combat" and self._has_target:
             target_angle = math.degrees(math.atan2(to_target.y, to_target.x))
             self._smooth_rotate_aim(target_angle, dt)
@@ -9960,7 +9960,9 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
         title_font=load_display_font(30),
         done=bool(saved_night_delivery.get("done", False)) or tutorial_mode,
         stage=int(saved_night_delivery.get("stage", 0) or 0),
-        # Bandits use base pistol (Mathew 37) - same as player but without upgrades
+        # Ambient street bandits carry the player's base pistol (Mathew 37):
+        # single-shot, exact player pistol stats, no Uzi burst or artificial spread,
+        # and they only engage the player (never random civilian cars).
         bandit_weapon_texture=weapons.weapon_textures.get("pistol"),
         bandit_projectile_texture=weapons.projectile_texture,
         navigator=WorldNavigator(),
@@ -12415,6 +12417,7 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
                     last_completed_mission = "Нічна доставка"
                     if not tutorial_mode and not city_news.mission_reported:
                         honor_and_respect.record_rescue("mission")
+                        city_news.publish("rescue", shop_income_day)
                     if not tutorial_mode and settings.get("autosave_enabled", True):
                         try:
                             save_system.save_autosave(get_current_game_state())

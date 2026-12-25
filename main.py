@@ -107,7 +107,7 @@ def load_and_play_menu_music():
 
 translations = {
     "English": {
-        "play": "Play / Continue",
+        "play": "Play",
         "settings": "Settings",
         "tutorial": "Tutorial",
         "additional_content": "Additional Content",
@@ -145,7 +145,7 @@ translations = {
         "no": "NO",
     },
     "Українська": {
-        "play": "Грати / Продовжити",
+        "play": "Грати",
         "settings": "Налаштування",
         "tutorial": "Навчання",
         "additional_content": "Додатковий контент",
@@ -183,7 +183,7 @@ translations = {
         "no": "НІ",
     },
     "Русский": {
-        "play": "Играть / Продолжить",
+        "play": "Играть",
         "settings": "Настройки",
         "tutorial": "Обучение",
         "additional_content": "Дополнительный контент",
@@ -221,7 +221,7 @@ translations = {
         "no": "НЕТ",
     },
     "Español": {
-        "play": "Jugar / Continuar",
+        "play": "Jugar",
         "settings": "Ajustes",
         "tutorial": "Tutorial",
         "additional_content": "Contenido adicional",
@@ -259,7 +259,7 @@ translations = {
         "no": "NO",
     },
     "Deutsch": {
-        "play": "Spielen / Fortsetzen",
+        "play": "Spielen",
         "settings": "Einstellungen",
         "tutorial": "Tutorial",
         "additional_content": "Zusatzinhalte",
@@ -297,7 +297,7 @@ translations = {
         "no": "NEIN",
     },
     "Français": {
-        "play": "Jouer / Continuer",
+        "play": "Jouer",
         "settings": "Paramètres",
         "tutorial": "Tutoriel",
         "additional_content": "Contenu supplémentaire",
@@ -576,6 +576,27 @@ def get_menu_hitboxes(options, layout_rects):
     return hitboxes
 
 
+def render_main_menu_labels(options, max_width, color=COLOR_WHITE):
+    """Render every menu option at one shared font size that fits max_width."""
+    max_width = max(1, max_width)
+    scale = 1.0
+    for option in options:
+        width = menu_font.size(option)[0]
+        if width > max_width:
+            scale = min(scale, max_width / width)
+    surfaces = []
+    for option in options:
+        surface = menu_font.render(option, True, color)
+        if scale < 1.0:
+            surface = pygame.transform.smoothscale(
+                surface,
+                (max(1, round(surface.get_width() * scale)),
+                 max(1, round(surface.get_height() * scale))),
+            )
+        surfaces.append(surface)
+    return surfaces
+
+
 def apply_video_settings():
     global screen, WIDTH, HEIGHT, logo_font, menu_font, settings_font
     screen = engine.apply_video_settings(APP_SETTINGS)
@@ -609,12 +630,12 @@ def launch_open_world(continue_game, save_data=None):
 
 def start_open_world():
     import save_system
-    if any(not slot["empty"] for slot in save_system.list_slots()):
-        return choose_saved_game()
-    game_save = engine.load_game_save()
+    game_save = save_system.load_latest()
     if game_save is None:
-        game_save = save_system.load_latest()
-    return launch_open_world(continue_game=game_save is not None)
+        game_save = engine.load_game_save()
+    if game_save is not None:
+        return launch_open_world(continue_game=True, save_data=game_save)
+    return launch_open_world(continue_game=False)
 
 
 def choose_saved_game():
@@ -868,8 +889,17 @@ def main():
             screen.fill(COLOR_BG)
             draw_logo()
             rects = get_menu_rects(options)
-            hitboxes = get_menu_hitboxes(options, rects)
             mouse_pos = pygame.mouse.get_pos()
+
+            # Uniform font size and even vertical grid for all 6 menu items.
+            row_width = rects[0].width if rects else 700
+            white_labels = render_main_menu_labels(options, row_width)
+            orange_labels = render_main_menu_labels(options, row_width, COLOR_ORANGE)
+            hitboxes = [
+                surf.get_rect(topleft=layout_rect.topleft).inflate(32, 24).move(0, -18)
+                for surf, layout_rect in zip(white_labels, rects)
+            ]
+
             hovered_index = next(
                 (index for index, rect in enumerate(hitboxes) if rect.collidepoint(mouse_pos)),
                 None,
@@ -879,10 +909,9 @@ def main():
                 engine.play_menu_sound("hover")
             last_hover_key = hover_key
 
-            for index, option in enumerate(options):
+            for index in range(len(options)):
                 highlighted = hitboxes[index].collidepoint(mouse_pos) or index == selected_index
-                color = COLOR_ORANGE if highlighted else COLOR_WHITE
-                rendered = engine_ui.render_fitted(menu_font, option, color, rects[index].width)
+                rendered = orange_labels[index] if highlighted else white_labels[index]
                 screen.blit(rendered, rects[index].topleft)
 
             update_version = _UPDATE_CHECKER.available_version()
