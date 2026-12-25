@@ -6872,9 +6872,26 @@ def stats_dialog(screen, font, small_font, t, stats=None, controls=None, fade_in
     needs_fade_in = fade_in
 
     while True:
-        screen.fill((14, 14, 20))
+        width, height = screen.get_size()
+        screen.blit(_engine_ui.get_menu_backdrop((width, height)), (0, 0))
         title = load_display_font(38).render(t.get("stats_title", "Stats"), True, (255, 255, 255))
-        screen.blit(title, title.get_rect(center=(width // 2, 95)))
+        screen.blit(title, title.get_rect(center=(width // 2, 74)))
+        pygame.draw.rect(screen, _engine_ui.MENU_ACCENT, (width // 2 - 48, 102, 96, 4), border_radius=2)
+
+        card_w = min(760, width - 80)
+        card_top = 124
+        card_h = max(180, height - 290)
+        card_rect = pygame.Rect((width - card_w) // 2, card_top, card_w, card_h)
+        _engine_ui.draw_glass_panel(
+            screen,
+            card_rect,
+            alpha=185,
+            radius=14,
+            border_color=(120, 140, 170, 96),
+            inner_border_color=(255, 255, 255, 22),
+            accent=_engine_ui.MENU_ACCENT,
+            accent_width=3,
+        )
 
         lines = [
             t.get("stats_money", "Money: {money}").format(money=stats.get("money", 0)),
@@ -6904,12 +6921,13 @@ def stats_dialog(screen, font, small_font, t, stats=None, controls=None, fade_in
                 value=round(stats.get("respect", 0))
             ),
         ]
-        line_step = min(48, max(32, (height - 300) // len(lines)))
+        line_step = min(44, max(28, (card_h - 32) // len(lines)))
+        first_line_y = card_rect.y + 20 + max(0, (card_h - 40 - line_step * len(lines)) // 2)
         for index, line in enumerate(lines):
-            rendered = small_font.render(line, True, (220, 220, 220))
+            rendered = small_font.render(line, True, (232, 238, 246))
             scale = min(
                 1.0,
-                (width - 80) / rendered.get_width(),
+                (card_w - 64) / rendered.get_width(),
                 (line_step - 4) / rendered.get_height(),
             )
             if scale < 1:
@@ -6922,7 +6940,7 @@ def stats_dialog(screen, font, small_font, t, stats=None, controls=None, fade_in
                 )
             screen.blit(
                 rendered,
-                rendered.get_rect(center=(width // 2, 135 + index * line_step)),
+                rendered.get_rect(midleft=(card_rect.x + 28, first_line_y + index * line_step + line_step // 2)),
             )
 
         mouse_pos = pygame.mouse.get_pos()
@@ -6930,10 +6948,12 @@ def stats_dialog(screen, font, small_font, t, stats=None, controls=None, fade_in
         if hovered and not last_hovered:
             play_menu_sound("hover")
         last_hovered = hovered
-        color = (212, 91, 18) if hovered else (70, 70, 70)
-        pygame.draw.rect(screen, color, back_rect, border_radius=8)
-        back_text = small_font.render(t.get("back", "Back"), True, (255, 255, 255))
-        screen.blit(back_text, back_text.get_rect(center=back_rect.center))
+        back_text = small_font.render(
+            t.get("back", "Back"), True, (255, 206, 128) if hovered else (238, 242, 248)
+        )
+        _engine_ui.draw_gta_menu_button(
+            screen, back_rect, back_text, active=hovered, radius=10, left_pad=28
+        )
         if needs_fade_in:
             fade_menu_in(screen)
             needs_fade_in = False
@@ -7472,9 +7492,10 @@ def _audio_settings_menu(screen, font, settings, trans_dict, languages, controls
                         selected_index = index
                         break
 
-        screen.fill((20, 20, 20))
-        page_title = load_display_font(30).render(text.get("volume", "Volume"), True, (220, 220, 220))
-        screen.blit(page_title, page_title.get_rect(center=(screen_width // 2, 38)))
+        screen.blit(_engine_ui.get_menu_backdrop((screen_width, screen_height)), (0, 0))
+        page_title = load_display_font(34).render(text.get("volume", "Volume"), True, (255, 255, 255))
+        screen.blit(page_title, page_title.get_rect(center=(screen_width // 2, 36)))
+        pygame.draw.rect(screen, _engine_ui.MENU_ACCENT, (screen_width // 2 - 44, 62, 88, 3), border_radius=2)
 
         for index, rect in enumerate(row_rects):
             hovered = mouse_control_active and rect.collidepoint(mouse_pos)
@@ -7483,11 +7504,27 @@ def _audio_settings_menu(screen, font, settings, trans_dict, languages, controls
             if hovered:
                 selected_index = index
                 last_hovered = index
-            row_color = (65, 50, 40) if index == selected_index else (38, 38, 38)
-            pygame.draw.rect(screen, row_color, rect, border_radius=8)
+            active = index == selected_index
+            card = pygame.Surface((max(1, rect.width), max(1, rect.height)), pygame.SRCALPHA)
+            card.fill((36, 28, 24, 224) if active else (16, 20, 30, 175))
+            screen.blit(card, rect.topleft)
+            pygame.draw.rect(
+                screen,
+                (*_engine_ui.MENU_ACCENT_BRIGHT, 165) if active else (115, 132, 160, 76),
+                rect,
+                1,
+                border_radius=10,
+            )
+            if active:
+                pygame.draw.rect(
+                    screen,
+                    _engine_ui.MENU_ACCENT_BRIGHT,
+                    (rect.x, rect.y + 6, 5, max(8, rect.height - 12)),
+                    border_radius=3,
+                )
 
             label = text.get(title_keys[index], "Volume")
-            rendered_label = font.render(label, True, (255, 255, 255))
+            rendered_label = font.render(label, True, (255, 206, 128) if active else (238, 242, 248))
             screen.blit(
                 rendered_label,
                 (rect.x + 300, rect.y + (row_height - rendered_label.get_height()) // 2),
@@ -7501,16 +7538,27 @@ def _audio_settings_menu(screen, font, settings, trans_dict, languages, controls
                 (increase_rects[index], "+"),
             ):
                 button_hovered = button_rect.collidepoint(mouse_pos)
-                button_color = (212, 91, 18) if button_hovered else (85, 85, 85)
-                pygame.draw.rect(screen, button_color, button_rect, border_radius=7)
+                button_color = _engine_ui.MENU_ACCENT if button_hovered else (36, 42, 58)
+                pygame.draw.rect(screen, button_color, button_rect, border_radius=8)
+                pygame.draw.rect(
+                    screen,
+                    _engine_ui.MENU_ACCENT_BRIGHT if button_hovered else (115, 132, 160),
+                    button_rect,
+                    1,
+                    border_radius=8,
+                )
                 rendered_symbol = font.render(symbol, True, (255, 255, 255))
                 screen.blit(rendered_symbol, rendered_symbol.get_rect(center=button_rect.center))
 
         if not any(rect.collidepoint(mouse_pos) for rect in row_rects):
             last_hovered = None
-        pygame.draw.rect(screen, (70, 70, 70), back_rect, border_radius=8)
-        rendered_back = font.render(text.get("back", "Back"), True, (255, 255, 255))
-        screen.blit(rendered_back, rendered_back.get_rect(center=back_rect.center))
+        back_hovered = back_rect.collidepoint(mouse_pos)
+        rendered_back = font.render(
+            text.get("back", "Back"), True, (255, 206, 128) if back_hovered else (238, 242, 248)
+        )
+        _engine_ui.draw_gta_menu_button(
+            screen, back_rect, rendered_back, active=back_hovered, radius=10, left_pad=28
+        )
         if needs_fade_in:
             fade_menu_in(screen)
             needs_fade_in = False
@@ -7607,9 +7655,10 @@ def _video_settings_menu(screen, font, settings, trans_dict, languages, controls
                         adjust(1)
                         break
 
-        screen.fill((20, 20, 20))
-        page_title = load_display_font(30).render(text.get("video", "Video"), True, (220, 220, 220))
-        screen.blit(page_title, page_title.get_rect(center=(screen_width // 2, 38)))
+        screen.blit(_engine_ui.get_menu_backdrop((screen_width, screen_height)), (0, 0))
+        page_title = load_display_font(34).render(text.get("video", "Video"), True, (255, 255, 255))
+        screen.blit(page_title, page_title.get_rect(center=(screen_width // 2, 36)))
+        pygame.draw.rect(screen, _engine_ui.MENU_ACCENT, (screen_width // 2 - 44, 62, 88, 3), border_radius=2)
         values = (
             text.get("window_mode_value", "Resizable"),
             f'{settings["video_width"]} × {settings["video_height"]}',
@@ -7630,10 +7679,26 @@ def _video_settings_menu(screen, font, settings, trans_dict, languages, controls
             if hovered:
                 selected_index = index
                 last_hovered = index
-            color = (65, 50, 40) if index == selected_index else (38, 38, 38)
-            pygame.draw.rect(screen, color, rect, border_radius=8)
-            label = font.render(labels[index], True, (255, 255, 255))
-            screen.blit(label, (rect.x + 18, rect.centery - label.get_height() // 2))
+            active = index == selected_index
+            card = pygame.Surface((max(1, rect.width), max(1, rect.height)), pygame.SRCALPHA)
+            card.fill((36, 28, 24, 224) if active else (16, 20, 30, 175))
+            screen.blit(card, rect.topleft)
+            pygame.draw.rect(
+                screen,
+                (*_engine_ui.MENU_ACCENT_BRIGHT, 165) if active else (115, 132, 160, 76),
+                rect,
+                1,
+                border_radius=10,
+            )
+            if active:
+                pygame.draw.rect(
+                    screen,
+                    _engine_ui.MENU_ACCENT_BRIGHT,
+                    (rect.x, rect.y + 6, 5, max(8, rect.height - 12)),
+                    border_radius=3,
+                )
+            label = font.render(labels[index], True, (255, 206, 128) if active else (238, 242, 248))
+            screen.blit(label, (rect.x + 24, rect.centery - label.get_height() // 2))
             if index < 3:
                 value = font.render(values[index], True, (255, 255, 255))
                 value_x = rect.x + min(430, rect.width // 2)
@@ -7641,9 +7706,13 @@ def _video_settings_menu(screen, font, settings, trans_dict, languages, controls
         if not any(rect.collidepoint(mouse_pos) for rect in row_rects):
             last_hovered = None
 
-        pygame.draw.rect(screen, (70, 70, 70), back_rect, border_radius=8)
-        rendered_back = font.render(text.get("back", "Back"), True, (255, 255, 255))
-        screen.blit(rendered_back, rendered_back.get_rect(center=back_rect.center))
+        back_hovered = back_rect.collidepoint(mouse_pos)
+        rendered_back = font.render(
+            text.get("back", "Back"), True, (255, 206, 128) if back_hovered else (238, 242, 248)
+        )
+        _engine_ui.draw_gta_menu_button(
+            screen, back_rect, rendered_back, active=back_hovered, radius=10, left_pad=28
+        )
         if needs_fade_in:
             fade_menu_in(screen)
             needs_fade_in = False
@@ -7686,28 +7755,34 @@ def _controls_settings_menu(screen, font, settings, trans_dict, languages, contr
     while True:
         language = languages[settings["lang_idx"]]
         text = trans_dict.get(language, {})
-        screen.fill((20,20,20))
-        title = load_display_font(30).render(text.get("controls", "Controls"), True, (238,164,47))
-        screen.blit(title, (40,30))
-        hint = _cached_ui_font(None, 22).render(text.get("controls_hint","Enter: rebind, Esc: back"), True, (200,200,200))
-        screen.blit(hint, (40,80))
+        cw, ch = screen.get_size()
+        screen.blit(_engine_ui.get_menu_backdrop((cw, ch)), (0, 0))
+        title = load_display_font(34).render(text.get("controls", "Controls"), True, (255, 206, 128))
+        screen.blit(title, (56, 26))
+        pygame.draw.rect(screen, _engine_ui.MENU_ACCENT, (56, 70, 88, 3), border_radius=2)
+        hint = _cached_ui_font(None, 20).render(text.get("controls_hint", "Enter: rebind, Esc: back"), True, (165, 178, 198))
+        screen.blit(hint, (56, 82))
         rects = []
-        for i,(action,label_key,label_default) in enumerate(actions):
+        row_w = min(680, cw - 112)
+        for i, (action, label_key, label_default) in enumerate(actions):
             keycode = settings["keys"].get(action, defaults[action])
             try:
                 keyname = pygame.key.name(int(keycode))
             except Exception:
                 keyname = str(keycode)
             label = text.get(label_key, label_default)
+            active = i == selected
             line = f"{label}: [{keyname}]"
-            color = (212,91,18) if i==selected else (255,255,255)
-            if waiting and i==selected:
+            color = (255, 206, 128) if active else (238, 242, 248)
+            if waiting and active:
                 line = f"{label}: ..."
-                color = (255,220,120)
-            rendered = _cached_ui_font(None, 28).render(line, True, color)
-            r = rendered.get_rect(topleft=(50, 130 + i*38))
-            rects.append(r)
-            screen.blit(rendered, r)
+                color = (255, 224, 130)
+            row_rect = pygame.Rect(56, 120 + i * 38, row_w, 33)
+            rendered = _engine_ui.render_fitted(_cached_ui_font(None, 24), line, color, row_w - 40)
+            _engine_ui.draw_gta_menu_button(
+                screen, row_rect, rendered, active=active, radius=8, left_pad=18
+            )
+            rects.append(row_rect)
         if needs_fade_in:
             fade_menu_in(screen)
             needs_fade_in = False
@@ -7780,9 +7855,25 @@ def settings_sub_menu(screen, font, settings, trans_dict, languages, controls=No
             autosave_option,
             text.get("back", "Back"),
         ]
-        screen.fill((20, 20, 20))
         screen_width, screen_height = screen.get_size()
-        rects = _engine_ui.menu_rows((screen_width, screen_height), len(options))
+        screen.blit(_engine_ui.get_menu_backdrop((screen_width, screen_height)), (0, 0))
+        _engine_ui.draw_menu_glow_orbs(screen, pygame.time.get_ticks() / 1000.0)
+        settings_title = load_display_font(40).render(
+            text.get("settings", "Settings"), True, (255, 255, 255)
+        )
+        screen.blit(settings_title, (56, 36))
+        pygame.draw.rect(
+            screen,
+            _engine_ui.MENU_ACCENT,
+            (56, 36 + settings_title.get_height() + 6, 88, 4),
+            border_radius=2,
+        )
+        rects = _engine_ui.menu_rows(
+            (screen_width, screen_height), len(options), top=125, bottom=56, max_width=640, max_height=66
+        )
+        for row in rects:
+            row.x = 56
+            row.width = max(1, min(640, screen_width - 112))
         mouse_pos = pygame.mouse.get_pos()
 
         for event in pygame.event.get():
@@ -7895,16 +7986,19 @@ def settings_sub_menu(screen, font, settings, trans_dict, languages, controls=No
             if hovered:
                 selected_index = index
                 last_hovered = index
-            color = (212, 91, 18) if index == selected_index else (255, 255, 255)
-            rendered = _engine_ui.render_fitted(font, option, color, rects[index].width - 20)
-            screen.blit(rendered, rendered.get_rect(center=rects[index].center))
+            active = index == selected_index
+            color = (255, 206, 128) if active else (238, 242, 248)
+            rendered = _engine_ui.render_fitted(font, option, color, rects[index].width - 48)
+            _engine_ui.draw_gta_menu_button(
+                screen, rects[index], rendered, active=active, radius=10, left_pad=26
+            )
         if not any(rect.collidepoint(mouse_pos) for rect in rects):
             last_hovered = None
 
         studio_credit = _cached_ui_font(None, 16, bold=True).render(
-            "Nayra Studio", True, (150, 150, 150)
+            "Nayra Studio", True, (150, 162, 182)
         )
-        screen.blit(studio_credit, studio_credit.get_rect(center=(screen_width // 2, screen_height - 24)))
+        screen.blit(studio_credit, studio_credit.get_rect(center=(screen_width // 2, screen_height - 22)))
 
         if needs_fade_in:
             fade_menu_in(screen)
