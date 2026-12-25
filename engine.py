@@ -7272,7 +7272,10 @@ def pause_menu(screen, font, small_font, settings, trans_dict, languages, contro
     backdrop = _engine_ui.capture_blurred_backdrop(screen)
     backdrop_size = screen.get_size()
     header_font = load_display_font(46)
-    hint_font = load_display_font(20)
+    try:
+        hint_font = pygame.font.Font(str(_resolve_font_path("regular")), 20)
+    except Exception:
+        hint_font = small_font
 
     def activate_option(index, translations):
         nonlocal needs_fade_in

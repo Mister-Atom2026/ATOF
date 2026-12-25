@@ -237,23 +237,36 @@ def capture_blurred_backdrop(screen: pygame.Surface) -> pygame.Surface:
     """Freeze, softly blur, and dim the current game frame for pause/modals."""
     width, height = screen.get_size()
     snapshot = screen.copy()
-    tiny_w = max(16, width // 10)
-    tiny_h = max(16, height // 10)
+    tiny_w = max(12, width // 18)
+    tiny_h = max(12, height // 18)
     blurred = pygame.transform.smoothscale(
         pygame.transform.smoothscale(snapshot, (tiny_w, tiny_h)),
         (width, height),
     )
+
+    # Layer 1: uniform dark translucent scrim
     scrim = pygame.Surface((width, height), pygame.SRCALPHA)
-    scrim.fill((10, 13, 21, 168))
-    # Subtle warm sunset tint from right edge matching main menu identity
-    glow_w = width // 2
-    pygame.draw.ellipse(scrim, (224, 102, 28, 32), (width - glow_w, -height // 6, int(glow_w * 1.4), int(height * 1.35)))
-    # Stronger dark strip on the left behind pause menu buttons
-    strip_w = int(width * 0.44)
-    for x in range(strip_w):
-        alpha = int(115 * (1.0 - x / max(1, strip_w)) ** 1.3)
-        pygame.draw.line(scrim, (6, 8, 14, alpha), (x, 0), (x, height))
+    scrim.fill((10, 13, 21, 178))
     blurred.blit(scrim, (0, 0))
+
+    # Layer 2: smooth soft-edged warm glow on the right (no hard arc edge)
+    glow = pygame.Surface((width, height), pygame.SRCALPHA)
+    for step in range(14):
+        k = step / 13.0
+        rx = int(width * (0.68 - k * 0.44))
+        ry = int(height * (0.72 - k * 0.44))
+        cx, cy = int(width * 0.88), int(height * 0.56)
+        pygame.draw.ellipse(glow, (224, 102, 28, 3), (cx - rx, cy - ry, rx * 2, ry * 2))
+    blurred.blit(glow, (0, 0))
+
+    # Layer 3: smooth left-side darkening strip (separate surface -> zero vertical seam)
+    strip = pygame.Surface((width, height), pygame.SRCALPHA)
+    strip_w = int(width * 0.58)
+    for x in range(strip_w):
+        ratio = x / max(1, strip_w)
+        alpha = int(118 * (1.0 - ratio) ** 1.8)
+        pygame.draw.line(strip, (6, 8, 14, alpha), (x, 0), (x, height))
+    blurred.blit(strip, (0, 0))
     return blurred
 
 
