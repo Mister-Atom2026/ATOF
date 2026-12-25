@@ -574,17 +574,36 @@ for _language, _labels in _UPDATE_LEGAL_TRANSLATIONS.items():
 
 
 def draw_logo():
-    atom_surface = logo_font.render("ATO", True, COLOR_ORANGE)
-    f_surface = logo_font.render("F", True, COLOR_BROWN)
-    screen.blit(atom_surface, (50, 50))
-    screen.blit(f_surface, (50 + atom_surface.get_width(), 50))
+    # Subtle soft drop shadow + crisp ATOF display logo with version pill
+    atom_shadow = logo_font.render("ATO", True, (8, 8, 12))
+    f_shadow = logo_font.render("F", True, (8, 8, 12))
+    atom_surface = logo_font.render("ATO", True, (242, 120, 32))
+    f_surface = logo_font.render("F", True, (255, 198, 112))
+    lx, ly = 56, 36
+    screen.blit(atom_shadow, (lx + 3, ly + 4))
+    screen.blit(f_shadow, (lx + atom_surface.get_width() + 3, ly + 4))
+    screen.blit(atom_surface, (lx, ly))
+    screen.blit(f_surface, (lx + atom_surface.get_width(), ly))
+    # Subtle accent underline bar under logo
+    bar_w = atom_surface.get_width() + f_surface.get_width()
+    bar_y = ly + atom_surface.get_height() + 2
+    pygame.draw.rect(screen, engine_ui.MENU_ACCENT, (lx, bar_y, min(bar_w, 120), 4), border_radius=2)
+    # Version pill in top-right corner
+    ver_surf = update_font.render(f"v{VERSION}", True, (220, 228, 240))
+    pw, ph = ver_surf.get_width() + 22, ver_surf.get_height() + 10
+    pr = pygame.Rect(WIDTH - pw - 36, 34, pw, ph)
+    pill = pygame.Surface((pw, ph), pygame.SRCALPHA)
+    pill.fill((18, 22, 34, 175))
+    screen.blit(pill, pr.topleft)
+    pygame.draw.rect(screen, (255, 174, 72, 130), pr, 1, border_radius=ph // 2)
+    screen.blit(ver_surf, ver_surf.get_rect(center=pr.center))
 
 
 def get_menu_rects(options):
-    rows = engine_ui.menu_rows(screen.get_size(), len(options), top=145, bottom=60)
+    rows = engine_ui.menu_rows(screen.get_size(), len(options), top=216, bottom=56, max_width=520, max_height=62)
     for row in rows:
-        row.x = min(50, max(0, screen.get_width() - 1))
-        row.width = max(1, min(700, screen.get_width() - row.x - 20))
+        row.x = min(56, max(0, screen.get_width() - 1))
+        row.width = max(1, min(520, screen.get_width() - row.x - 36))
     return rows
 
 
@@ -909,19 +928,17 @@ def main():
             option_ids = [0, 5, 1, 2, 3, 4]
             options = [text["play"], text["load_save"], text["settings"], text.get("tutorial", "Tutorial"), text["additional_content"], text["exit"]]
 
-            screen.fill(COLOR_BG)
+            screen.blit(engine_ui.get_menu_backdrop(screen.get_size()), (0, 0))
+            engine_ui.draw_menu_glow_orbs(screen, pygame.time.get_ticks() / 1000.0)
             draw_logo()
             rects = get_menu_rects(options)
             mouse_pos = pygame.mouse.get_pos()
 
             # Uniform font size and even vertical grid for all 6 menu items.
-            row_width = rects[0].width if rects else 700
-            white_labels = render_main_menu_labels(options, row_width)
-            orange_labels = render_main_menu_labels(options, row_width, COLOR_ORANGE)
-            hitboxes = [
-                surf.get_rect(topleft=layout_rect.topleft).inflate(32, 24).move(0, -18)
-                for surf, layout_rect in zip(white_labels, rects)
-            ]
+            row_width = max(1, (rects[0].width - 48) if rects else 460)
+            white_labels = render_main_menu_labels(options, row_width, (238, 242, 248))
+            orange_labels = render_main_menu_labels(options, row_width, (255, 206, 128))
+            hitboxes = [layout_rect.copy() for layout_rect in rects]
 
             hovered_index = next(
                 (index for index, rect in enumerate(hitboxes) if rect.collidepoint(mouse_pos)),
@@ -929,13 +946,25 @@ def main():
             )
             hover_key = (hovered_index,)
             if hovered_index is not None and hover_key != last_hover_key:
+                selected_index = hovered_index
                 engine.play_menu_sound("hover")
             last_hover_key = hover_key
 
             for index in range(len(options)):
-                highlighted = hitboxes[index].collidepoint(mouse_pos) or index == selected_index
+                highlighted = index == selected_index
                 rendered = orange_labels[index] if highlighted else white_labels[index]
-                screen.blit(rendered, rects[index].topleft)
+                engine_ui.draw_gta_menu_button(
+                    screen,
+                    rects[index],
+                    rendered,
+                    active=highlighted,
+                    radius=10,
+                    left_pad=26,
+                )
+
+            # Subtle bottom-left key hint line
+            hint_surf = update_font.render("↑ / ↓   ·   Enter   ·   Mouse", True, (152, 166, 188))
+            screen.blit(hint_surf, (56, HEIGHT - 38))
 
             update_version = _UPDATE_CHECKER.available_version()
             update_rect = None

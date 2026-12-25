@@ -138,3 +138,156 @@ def draw_glass_panel(
             (rect.x, rect.y, accent_width, rect.height),
             border_radius=radius,
         )
+
+
+# ---------------------------------------------------------------------------
+# GTA V / VI inspired atmospheric menu helpers (cached for 60 FPS)
+# ---------------------------------------------------------------------------
+
+MENU_ACCENT = (232, 112, 26)
+MENU_ACCENT_BRIGHT = (255, 174, 72)
+
+
+@lru_cache(maxsize=8)
+def get_menu_backdrop(size: tuple[int, int]) -> pygame.Surface:
+    """Build a cinematic midnight-to-sunset GTA V/VI style menu background."""
+    width, height = max(1, int(size[0])), max(1, int(size[1]))
+    bg = pygame.Surface((width, height))
+
+    # Vertical gradient: deep midnight slate -> twilight indigo -> warm dusk
+    top = (11, 14, 24)
+    mid = (22, 21, 38)
+    bot = (42, 24, 28)
+    for y in range(height):
+        t = y / max(1, height - 1)
+        if t < 0.6:
+            k = t / 0.6
+            col = tuple(int(top[i] + (mid[i] - top[i]) * k) for i in range(3))
+        else:
+            k = (t - 0.6) / 0.4
+            col = tuple(int(mid[i] + (bot[i] - mid[i]) * k) for i in range(3))
+        pygame.draw.line(bg, col, (0, y), (width, y))
+
+    overlay = pygame.Surface((width, height), pygame.SRCALPHA)
+    # Soft radial sunset & skyline glows (layered ellipses, zero hard seams)
+    for step in range(18):
+        k = step / 17.0
+        rx = int(width * (0.78 - k * 0.52))
+        ry = int(height * (0.62 - k * 0.42))
+        cx, cy = int(width * 0.78), int(height * 0.76)
+        pygame.draw.ellipse(overlay, (232, 108, 32, int(4 + k * 4)), (cx - rx, cy - ry, rx * 2, ry * 2))
+
+    for step in range(14):
+        k = step / 13.0
+        rx = int(width * (0.58 - k * 0.38))
+        ry = int(height * (0.48 - k * 0.30))
+        cx, cy = int(width * 0.74), int(height * 0.24)
+        pygame.draw.ellipse(overlay, (56, 128, 224, int(3 + k * 3)), (cx - rx, cy - ry, rx * 2, ry * 2))
+
+    # Diagonal architectural light bands for sleek modern depth
+    band1 = [(int(width * 0.56), 0), (int(width * 0.70), 0), (int(width * 0.44), height), (int(width * 0.30), height)]
+    band2 = [(int(width * 0.74), 0), (int(width * 0.79), 0), (int(width * 0.53), height), (int(width * 0.48), height)]
+    pygame.draw.polygon(overlay, (255, 255, 255, 6), band1)
+    pygame.draw.polygon(overlay, (255, 174, 72, 7), band2)
+
+    # Subtle stylized city-grid horizon lines (bottom third)
+    grid_top = int(height * 0.74)
+    for i in range(1, 9):
+        gy = grid_top + int(((i / 8.0) ** 1.6) * (height - grid_top))
+        pygame.draw.line(overlay, (255, 190, 120, 8 + i * 2), (0, gy), (width, gy), 1)
+    vp_x = int(width * 0.68)
+    for i in range(-8, 10):
+        bx = vp_x + int(i * width * 0.11)
+        pygame.draw.line(overlay, (255, 190, 120, 10), (vp_x, grid_top), (bx, height), 1)
+
+    bg.blit(overlay, (0, 0))
+
+    # Smooth left-side dark scrim (separate surface so alpha blends seamlessly with bg)
+    scrim = pygame.Surface((width, height), pygame.SRCALPHA)
+    scrim_w = int(width * 0.66)
+    for x in range(scrim_w):
+        ratio = x / max(1, scrim_w)
+        alpha = int(155 * (1.0 - ratio) ** 1.8)
+        pygame.draw.line(scrim, (8, 10, 18, alpha), (x, 0), (x, height))
+    bg.blit(scrim, (0, 0))
+    return bg.copy()
+
+
+def draw_menu_glow_orbs(surface: pygame.Surface, elapsed_sec: float) -> None:
+    """Render very subtle soft-edged drifting bokeh light orbs on menu backdrops."""
+    import math
+    width, height = surface.get_size()
+    layer = pygame.Surface((width, height), pygame.SRCALPHA)
+    orbs = (
+        (0.76, 0.30, 210, (56, 148, 240), 0.18, 0.0),
+        (0.84, 0.68, 240, (238, 118, 36), 0.14, 1.8),
+        (0.60, 0.52, 165, (192, 92, 178), 0.21, 3.3),
+    )
+    for bx, by, max_r, rgb, speed, phase in orbs:
+        ox = int(width * bx + math.sin(elapsed_sec * speed + phase) * 28)
+        oy = int(height * by + math.cos(elapsed_sec * speed * 0.8 + phase) * 18)
+        for step in range(8):
+            r = int(max_r * (1.0 - step * 0.11))
+            alpha = 4 if step < 4 else 5
+            pygame.draw.circle(layer, (*rgb, alpha), (ox, oy), max(8, r))
+    surface.blit(layer, (0, 0))
+
+
+def capture_blurred_backdrop(screen: pygame.Surface) -> pygame.Surface:
+    """Freeze, softly blur, and dim the current game frame for pause/modals."""
+    width, height = screen.get_size()
+    snapshot = screen.copy()
+    tiny_w = max(16, width // 10)
+    tiny_h = max(16, height // 10)
+    blurred = pygame.transform.smoothscale(
+        pygame.transform.smoothscale(snapshot, (tiny_w, tiny_h)),
+        (width, height),
+    )
+    scrim = pygame.Surface((width, height), pygame.SRCALPHA)
+    scrim.fill((10, 13, 21, 168))
+    # Subtle warm sunset tint from right edge matching main menu identity
+    glow_w = width // 2
+    pygame.draw.ellipse(scrim, (224, 102, 28, 32), (width - glow_w, -height // 6, int(glow_w * 1.4), int(height * 1.35)))
+    # Stronger dark strip on the left behind pause menu buttons
+    strip_w = int(width * 0.44)
+    for x in range(strip_w):
+        alpha = int(115 * (1.0 - x / max(1, strip_w)) ** 1.3)
+        pygame.draw.line(scrim, (6, 8, 14, alpha), (x, 0), (x, height))
+    blurred.blit(scrim, (0, 0))
+    return blurred
+
+
+def draw_gta_menu_button(
+    surface: pygame.Surface,
+    rect: pygame.Rect,
+    label_surface: pygame.Surface,
+    *,
+    active: bool = False,
+    accent=MENU_ACCENT,
+    radius: int = 10,
+    left_pad: int = 24,
+) -> pygame.Rect:
+    """Draw a modern GTA V/VI style glass menu row button."""
+    draw_rect = rect.move(10, 0) if active else rect
+    card = pygame.Surface((max(1, draw_rect.width), max(1, draw_rect.height)), pygame.SRCALPHA)
+    if active:
+        card.fill((36, 28, 24, 224))
+        # Subtle warm sheen across active button
+        pygame.draw.rect(
+            card,
+            (*accent, 42),
+            (0, 0, draw_rect.width, draw_rect.height),
+            border_radius=radius,
+        )
+        border = (*MENU_ACCENT_BRIGHT, 165)
+    else:
+        card.fill((16, 20, 30, 165))
+        border = (115, 132, 160, 72)
+    surface.blit(card, draw_rect.topleft)
+    pygame.draw.rect(surface, border, draw_rect, 1, border_radius=radius)
+    if active:
+        bar = pygame.Rect(draw_rect.x, draw_rect.y + 6, 5, max(8, draw_rect.height - 12))
+        pygame.draw.rect(surface, MENU_ACCENT_BRIGHT, bar, border_radius=3)
+    label_y = draw_rect.centery - label_surface.get_height() // 2
+    surface.blit(label_surface, (draw_rect.x + left_pad, label_y))
+    return draw_rect
