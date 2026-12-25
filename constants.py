@@ -45,6 +45,28 @@ GARAGE_RADIUS = 100
 # and ambush spawn, so they always stay glued to the real entrance.
 GUNSHOP_POS = (10027, 4902)
 GUNSHOP_RADIUS = 80
+TRAFFIC_NODES = {
+    "A": {"pos": (7713, 6680), "next": ["B"]},
+    "B": {"pos": (11835, 6680), "next": ["C", "G"]},
+    "C": {"pos": (11835, 7526), "next": ["D", "E"]},
+    "D": {"pos": (7713, 7526), "next": ["A"]},
+    "E": {"pos": (11835, 8791), "next": ["F"]},
+    "F": {"pos": (7713, 8791), "next": ["D"]},
+    "G": {"pos": (12001, 5332), "next": ["H"]},
+    "H": {"pos": (15116, 5342), "next": ["I"]},
+    "I": {"pos": (15087, 6722), "next": ["K"]},
+    "K": {"pos": (13417, 6737), "next": ["L"]},
+    "L": {"pos": (13391, 10383), "next": ["M"]},
+    "M": {"pos": (7333, 10381), "next": ["N"]},
+    "N": {"pos": (7334, 6891), "next": ["A"]},
+    "A1": {"pos": (7660, 6464), "next": ["B1"]},
+    "B1": {"pos": (7568, 7742), "next": ["C1", "E1"]},
+    "C1": {"pos": (12011, 7717), "next": ["D1"]},
+    "D1": {"pos": (11975, 6454), "next": ["A1"]},
+    "E1": {"pos": (7584, 8999), "next": ["F1"]},
+    "F1": {"pos": (11962, 8990), "next": ["C1"]},
+}
+
 NPC_TRAFFIC_LIMIT = 26
 NPC_RESPAWN_SECONDS = 4.0
 NPC_PEDESTRIAN_LIMIT = 0

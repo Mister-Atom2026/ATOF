@@ -198,7 +198,10 @@ class HijackPreservationTests(unittest.TestCase):
         removed = engine._despawn_stalled_traffic(
             cars, camera, (100, 100), 1.25, focus
         )
-
+        self.assertEqual(removed, 0)
+        removed = engine._despawn_stalled_traffic(
+            cars, camera, (100, 100), 1.25, focus, frame_scale=239
+        )
         self.assertEqual(removed, 1)
         self.assertEqual(cars, [visible])
         self.assertTrue(visible.is_alive)

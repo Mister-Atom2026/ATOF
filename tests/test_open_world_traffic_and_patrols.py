@@ -32,9 +32,9 @@ def _spawn_civilians(focus, mask):
 
 
 @pytest.mark.parametrize("focus", [
-    constants.HOUSE_CITY_EXIT_POS,
-    constants.GARAGE_POS,
-    constants.GUNSHOP_POS,
+    (10000, 6680),
+    (10000, 7526),
+    (13500, 5342),
 ])
 def test_civilian_traffic_spawns_near_player(city_collision_mask, focus):
     cars = _spawn_civilians(focus, city_collision_mask)
@@ -45,8 +45,8 @@ def test_civilian_traffic_spawns_near_player(city_collision_mask, focus):
         assert traffic.can_spawn_traffic_car(car, [], (focus,), city_collision_mask)
 
 
-def test_civilian_traffic_drives_along_northern_roads(city_collision_mask):
-    focus = pygame.Vector2(constants.HOUSE_CITY_EXIT_POS)
+def test_civilian_traffic_drives_along_authored_roads(city_collision_mask):
+    focus = pygame.Vector2(10000, 6680)
     cars = _spawn_civilians(focus, city_collision_mask)
     player_car = engine.Car(-1000, -1000)
     start_positions = [car.pos.copy() for car in cars]

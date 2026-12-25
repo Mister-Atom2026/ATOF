@@ -1829,12 +1829,10 @@ def _despawn_stalled_traffic(
         if visible or not stalled:
             npc.offscreen_stuck_timer = 0.0
         else:
-            npc.offscreen_stuck_timer = max(
-                getattr(npc, "offscreen_stuck_timer", 0.0)
-                + max(0.0, frame_scale),
-                getattr(npc, "stuck_timer", 0.0),
+            npc.offscreen_stuck_timer = (
+                getattr(npc, "offscreen_stuck_timer", 0.0) + max(0.0, frame_scale)
             )
-        if npc.offscreen_stuck_timer >= 4.0 * FPS:
+        if npc.offscreen_stuck_timer >= 4.0 * 60:
             despawned.append(npc)
     for npc in despawned:
         npc.is_alive = False
@@ -1842,6 +1840,18 @@ def _despawn_stalled_traffic(
     if despawned:
         npc_cars[:] = [npc for npc in npc_cars if npc not in despawned]
     return len(despawned)
+
+
+def _retire_distant_civilians(cars, camera, viewport_size, zoom, focus):
+    """Retire only mature, distant cars that are outside the viewport."""
+    cars[:] = [
+        car for car in cars
+        if getattr(car, "is_police", False)
+        or not getattr(car, "is_alive", True)
+        or getattr(car, "traffic_age_frames", 0.0) < 8 * 60
+        or car.pos.distance_squared_to(focus) <= 2200 ** 2
+        or _traffic_car_visible(car, camera, viewport_size, zoom, focus)
+    ]
 
 
 def _uwst_sensors(cars):
@@ -9819,9 +9829,13 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
     safe_city_spawn = _safe_city_spawn(col_mask, atom.pos)
     if safe_city_spawn is not None:
         atom.pos.update(safe_city_spawn)
+    camera.follow(atom.pos)
     npc_cars.extend(traffic.spawn_local_traffic(
         _constants.NPC_TRAFFIC_LIMIT, atom.pos, player_positions=(atom.pos, car.pos),
         col_mask=col_mask,
+        is_visible=lambda npc: _traffic_car_visible(
+            npc, camera, screen.get_size(), CITY_CAMERA_ZOOM, atom.pos
+        ),
     ))
     apply_car_upgrades(car)
     saved_garage_cars = game_save.get("garage_cars") if game_save else None
@@ -12095,6 +12109,10 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
             for drone in patrol_drones:
                 drone.update(frame_scale)
             for npc in npc_cars:
+                if not getattr(npc, "is_police", False) and getattr(npc, "is_alive", True):
+                    npc.traffic_age_frames = (
+                        getattr(npc, "traffic_age_frames", 0.0) + max(0.0, frame_scale)
+                    )
                 # Pass the arguments used by traffic.py.
                 npc.update(
                     col_mask, car, npc_cars, traffic_state, frame_scale,
@@ -12120,12 +12138,10 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
                 # existence together with their sprites and collision masks.
                 npc_cars[:] = _vehicle_preservation.alive_or_fading(npc_cars)
                 # Retire distant traffic before replenishing the active area.
-                npc_cars[:] = [
-                    npc for npc in npc_cars
-                    if getattr(npc, "is_police", False)
-                    or not getattr(npc, "is_alive", True)
-                    or npc.pos.distance_squared_to(target.pos) <= 2200 ** 2
-                ]
+                camera.follow(target.pos)
+                _retire_distant_civilians(
+                    npc_cars, camera, screen.get_size(), CITY_CAMERA_ZOOM, target.pos
+                )
                 missing_npcs = _constants.NPC_TRAFFIC_LIMIT - sum(
                     not getattr(npc, "is_police", False) for npc in npc_cars
                 )
@@ -12133,6 +12149,9 @@ def run_open_world(screen, settings, *, continue_game=True, tutorial_mode=False,
                     npc_cars.extend(traffic.spawn_local_traffic(
                         missing_npcs, target.pos, [*npc_cars, *parked_cars],
                         (atom.pos, car.pos), col_mask,
+                        is_visible=lambda npc: _traffic_car_visible(
+                            npc, camera, screen.get_size(), CITY_CAMERA_ZOOM, target.pos
+                        ),
                     ))
             # Parked cars are solid world objects, not decoration — include them
             # in every vehicle/pedestrian collision check.

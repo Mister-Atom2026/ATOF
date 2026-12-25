@@ -64,46 +64,7 @@ SENSOR_LAYOUT = (
 )
 
 
-TRAFFIC_NODES = {
-    "A": {"pos": (7713, 6680), "next": ["B"]},
-    "B": {"pos": (11835, 6680), "next": ["C", "G"]},
-    "C": {"pos": (11835, 7526), "next": ["D", "E"]},
-    "D": {"pos": (7713, 7526), "next": ["A"]},
-    "E": {"pos": (11835, 8791), "next": ["F"]},
-    "F": {"pos": (7713, 8791), "next": ["D"]},
-    "G": {"pos": (12001, 5332), "next": ["H"]},
-    "H": {"pos": (15116, 5342), "next": ["I"]},
-    "I": {"pos": (15087, 6722), "next": ["K"]},
-    "K": {"pos": (13417, 6737), "next": ["L"]},
-    "L": {"pos": (13391, 10383), "next": ["M"]},
-    "M": {"pos": (7333, 10381), "next": ["N"]},
-    "N": {"pos": (7334, 6891), "next": ["A"]},
-    "A1": {"pos": (7660, 6464), "next": ["B1", "F5"]},
-    "B1": {"pos": (7568, 7742), "next": ["C1", "E1"]},
-    "C1": {"pos": (12011, 7717), "next": ["D1"]},
-    "D1": {"pos": (11975, 6454), "next": ["A1"]},
-    "E1": {"pos": (7584, 8999), "next": ["F1"]},
-    "F1": {"pos": (11962, 8990), "next": ["C1"]},
-    # Northern road grid (Atom's house, garage, and the highway to the gun
-    # shop).  Opposite directions use ~70px lane offsets inside the ~340px
-    # yellow road bands of world/vyshneve_collision.png.
-    "U1": {"pos": (5636, 2213), "next": ["U2"]},
-    "U2": {"pos": (8530, 2213), "next": ["U3"]},
-    "U3": {"pos": (8530, 3055), "next": ["U4", "F1"]},
-    "U4": {"pos": (5636, 3055), "next": ["U1"]},
-    "V1": {"pos": (8670, 2073), "next": ["V2"]},
-    "V2": {"pos": (5496, 2073), "next": ["V3"]},
-    "V3": {"pos": (5496, 3195), "next": ["V4"]},
-    "V4": {"pos": (8670, 3195), "next": ["V1", "E1"]},
-    "E1": {"pos": (15130, 3195), "next": ["E2"]},
-    "E2": {"pos": (15130, 5130), "next": ["H"]},
-    "F1": {"pos": (8530, 4750), "next": ["F2"]},
-    "F2": {"pos": (9000, 4750), "next": ["F3"]},
-    "F3": {"pos": (9000, 5200), "next": ["G"]},
-    "F4": {"pos": (8200, 4750), "next": ["F6"]},
-    "F5": {"pos": (8200, 5200), "next": ["F4"]},
-    "F6": {"pos": (8670, 4750), "next": ["V4"]},
-}
+TRAFFIC_NODES = _constants.TRAFFIC_NODES
 
 
 # ---------------------------------------------------------------------------
@@ -1620,7 +1581,8 @@ def can_spawn_traffic_car(car, cars, player_positions=(), col_mask=None):
     return can_move_to(car, car.pos, (), col_mask)
 
 
-def spawn_local_traffic(count, focus, cars=(), player_positions=(), col_mask=None, *, police=False):
+def spawn_local_traffic(count, focus, cars=(), player_positions=(), col_mask=None, *,
+                        police=False, is_visible=None):
     """Place traffic on road segments in the active area, with bounded attempts."""
     if count <= 0:
         return []
@@ -1658,6 +1620,14 @@ def spawn_local_traffic(count, focus, cars=(), player_positions=(), col_mask=Non
         )
         if car.pos.distance_squared_to(focus) > 1700 ** 2:
             continue
+        if not police:
+            if is_visible is not None and is_visible(car):
+                continue
+            if car.pos.distance_to(TRAFFIC_NODES[next_node]["pos"]) < 60:
+                continue
+            car.current_speed = car.speed = min(car.max_speed, _kmh_to_speed(32))
+            car.motion_velocity = _forward(car.angle) * car.current_speed
+            car.traffic_age_frames = 0.0
         if can_spawn_traffic_car(car, (*cars, *spawned), player_positions, col_mask):
             spawned.append(car)
     return spawned
