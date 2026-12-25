@@ -578,7 +578,7 @@ def draw_logo():
     atom_shadow = logo_font.render("ATO", True, (8, 8, 12))
     f_shadow = logo_font.render("F", True, (8, 8, 12))
     atom_surface = logo_font.render("ATO", True, (242, 120, 32))
-    f_surface = logo_font.render("F", True, (255, 198, 112))
+    f_surface = logo_font.render("F", True, COLOR_BROWN)
     lx, ly = 56, 36
     screen.blit(atom_shadow, (lx + 3, ly + 4))
     screen.blit(f_shadow, (lx + atom_surface.get_width() + 3, ly + 4))

@@ -6966,13 +6966,13 @@ def selection_menu(screen, title, options, font, small_font, back_label, setting
 
     while True:
         width, height = screen.get_size()
-        screen.blit(engine_ui.get_menu_backdrop((width, height)), (0, 0))
+        screen.blit(_engine_ui.get_menu_backdrop((width, height)), (0, 0))
         title_surface = load_display_font(40).render(title, True, (255, 255, 255))
         title_y = max(60, height // 5)
         screen.blit(title_surface, title_surface.get_rect(center=(width // 2, title_y)))
         pygame.draw.rect(
             screen,
-            engine_ui.MENU_ACCENT,
+            _engine_ui.MENU_ACCENT,
             (width // 2 - 48, title_y + title_surface.get_height() // 2 + 8, 96, 4),
             border_radius=2,
         )
@@ -7005,8 +7005,8 @@ def selection_menu(screen, title, options, font, small_font, back_label, setting
                 selected_index = index
             active = selected_index == index
             label_color = (255, 206, 128) if active else (238, 242, 248)
-            label_surface = engine_ui.render_fitted(small_font, label, label_color, rect.width - 48)
-            engine_ui.draw_gta_menu_button(
+            label_surface = _engine_ui.render_fitted(small_font, label, label_color, rect.width - 48)
+            _engine_ui.draw_gta_menu_button(
                 screen, rect, label_surface, active=active, radius=10, left_pad=24
             )
 
@@ -7249,7 +7249,7 @@ def pause_menu(screen, font, small_font, settings, trans_dict, languages, contro
     clock = pygame.time.Clock()
     last_hovered = None
     needs_fade_in = False
-    backdrop = engine_ui.capture_blurred_backdrop(screen)
+    backdrop = _engine_ui.capture_blurred_backdrop(screen)
     backdrop_size = screen.get_size()
     header_font = load_display_font(46)
     hint_font = load_display_font(20)
@@ -7281,11 +7281,11 @@ def pause_menu(screen, font, small_font, settings, trans_dict, languages, contro
         options = [t["resume"], t["stats"], t["settings"], t["menu"]]
         width, height = screen.get_size()
         if (width, height) != backdrop_size:
-            backdrop = engine_ui.get_menu_backdrop((width, height))
+            backdrop = _engine_ui.get_menu_backdrop((width, height))
             backdrop_size = (width, height)
 
         screen.blit(backdrop, (0, 0))
-        engine_ui.draw_menu_glow_orbs(screen, pygame.time.get_ticks() / 1000.0)
+        _engine_ui.draw_menu_glow_orbs(screen, pygame.time.get_ticks() / 1000.0)
 
         # Header
         hx, hy = 56, max(54, height // 8)
@@ -7293,7 +7293,7 @@ def pause_menu(screen, font, small_font, settings, trans_dict, languages, contro
         header_surf = header_font.render("ATOF", True, (242, 120, 32))
         screen.blit(header_shadow, (hx + 2, hy + 3))
         screen.blit(header_surf, (hx, hy))
-        pygame.draw.rect(screen, engine_ui.MENU_ACCENT, (hx, hy + header_surf.get_height() + 4, 88, 4), border_radius=2)
+        pygame.draw.rect(screen, _engine_ui.MENU_ACCENT, (hx, hy + header_surf.get_height() + 4, 88, 4), border_radius=2)
 
         btn_w = max(280, min(460, width - 112))
         btn_h = min(64, max(48, (height - 260) // len(options)))
@@ -7341,8 +7341,8 @@ def pause_menu(screen, font, small_font, settings, trans_dict, languages, contro
                 sel = i
             active = i == sel
             color = (255, 206, 128) if active else (238, 242, 248)
-            label_surf = engine_ui.render_fitted(font, opt, color, btn_w - 48)
-            engine_ui.draw_gta_menu_button(
+            label_surf = _engine_ui.render_fitted(font, opt, color, btn_w - 48)
+            _engine_ui.draw_gta_menu_button(
                 screen, rects[i], label_surf, active=active, radius=10, left_pad=26
             )
         if not any(rect.collidepoint(m_pos) for rect in rects):
@@ -7353,14 +7353,14 @@ def pause_menu(screen, font, small_font, settings, trans_dict, languages, contro
             card_w = min(330, width - (hx + btn_w + 80))
             if card_w >= 210:
                 card_rect = pygame.Rect(width - card_w - 56, first_y, card_w, 214)
-                engine_ui.draw_glass_panel(
+                _engine_ui.draw_glass_panel(
                     screen,
                     card_rect,
                     alpha=178,
                     radius=12,
                     border_color=(120, 140, 170, 90),
                     inner_border_color=(255, 255, 255, 20),
-                    accent=engine_ui.MENU_ACCENT,
+                    accent=_engine_ui.MENU_ACCENT,
                     accent_width=3,
                 )
                 sy = card_rect.y + 20
@@ -7372,7 +7372,7 @@ def pause_menu(screen, font, small_font, settings, trans_dict, languages, contro
                     t.get("stats_honor", "Honor: {value}").format(value=int(stats.get("honor", 0))),
                     t.get("stats_respect", "Respect: {value}").format(value=int(stats.get("respect", 0))),
                 ):
-                    ls = engine_ui.render_fitted(hint_font, label_text, (226, 232, 240), card_rect.width - 42)
+                    ls = _engine_ui.render_fitted(hint_font, label_text, (226, 232, 240), card_rect.width - 42)
                     screen.blit(ls, (card_rect.x + 22, sy))
                     sy += ls.get_height() + 14
 
@@ -7925,7 +7925,7 @@ def confirm_dialog(screen, font, small_font, t, controls=None):
     clock = pygame.time.Clock()
     pygame.mouse.set_visible(True)
     last_hovered = None
-    backdrop = engine_ui.capture_blurred_backdrop(screen)
+    backdrop = _engine_ui.capture_blurred_backdrop(screen)
 
     while True:
         screen_width, screen_height = screen.get_size()
@@ -7936,20 +7936,20 @@ def confirm_dialog(screen, font, small_font, t, controls=None):
 
         # 1. Frosted glass modal card
         dr = pygame.Rect(screen_width // 2 - 280, screen_height // 2 - 120, 560, 240)
-        engine_ui.draw_glass_panel(
+        _engine_ui.draw_glass_panel(
             screen,
             dr,
             alpha=225,
             radius=16,
             border_color=(140, 158, 184, 120),
             inner_border_color=(255, 255, 255, 28),
-            accent=engine_ui.MENU_ACCENT,
+            accent=_engine_ui.MENU_ACCENT,
             accent_width=4,
         )
 
         # 2. Title and subtitle
-        q_surf = engine_ui.render_fitted(font, q_txt, (244, 247, 252), dr.width - 64)
-        w_surf = engine_ui.render_fitted(small_font, w_txt, (176, 188, 206), dr.width - 64)
+        q_surf = _engine_ui.render_fitted(font, q_txt, (244, 247, 252), dr.width - 64)
+        w_surf = _engine_ui.render_fitted(small_font, w_txt, (176, 188, 206), dr.width - 64)
         screen.blit(q_surf, (screen_width // 2 - q_surf.get_width() // 2, dr.y + 38))
         screen.blit(w_surf, (screen_width // 2 - w_surf.get_width() // 2, dr.y + 92))
 
